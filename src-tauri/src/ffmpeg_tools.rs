@@ -137,7 +137,8 @@ pub async fn ensure_managed_ffmpeg() -> Option<PathBuf> {
         if !entry.is_file() {
             continue;
         }
-        let name = entry.name().replace('\\', "/").to_lowercase();
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/").to_lowercase();
         if name.ends_with("/ffmpeg.exe") || name.ends_with("/ffmpeg") {
             let mut content = Vec::new();
             if std::io::Read::read_to_end(&mut entry, &mut content).is_err() {

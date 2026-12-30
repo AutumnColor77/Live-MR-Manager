@@ -612,6 +612,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_deflated_xlsx_with_korean_headers() {
+        use std::io::Write;
+        use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+        let path = std::env::temp_dir().join(format!("{}.xlsx", crate::songbook_sync::uuid().unwrap()));
+        let mut book = ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, xml) in [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>"#),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+                  Target="xl/workbook.xml"/></Relationships>"#),
+            ("xl/workbook.xml", r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="곡" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+                  Target="worksheets/sheet1.xml"/></Relationships>"#),
+            ("xl/worksheets/sheet1.xml", r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData>
+                  <row r="1"><c r="A1" t="inlineStr"><is><t>경로</t></is></c><c r="B1" t="inlineStr"><is><t>제목</t></is></c></row>
+                  <row r="2"><c r="A2" t="inlineStr"><is><t>sample.mp3</t></is></c><c r="B2" t="inlineStr"><is><t>테스트</t></is></c></row>
+                </sheetData></worksheet>"#),
+        ] {
+            book.start_file(name, options).unwrap();
+            book.write_all(xml.as_bytes()).unwrap();
+        }
+        drop(book.finish().unwrap());
+        let rows = parse_xlsx(&path);
+        std::fs::remove_file(&path).unwrap();
+        let rows = rows.unwrap();
+        assert_eq!(rows[0]["path"], "sample.mp3");
+        assert_eq!(rows[0]["title"], "테스트");
+    }
+
+    #[test]
     fn parses_korean_headers() {
         let csv = "\u{feff}경로,제목,아티스트,장르,카테고리\nhttps://youtu.be/abc,테스트,가수,발라드,애창곡\n";
         let rows = parse_delimited_text(csv).unwrap();
