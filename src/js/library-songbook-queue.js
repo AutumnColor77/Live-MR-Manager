@@ -1,6 +1,7 @@
 /**
  * 라이브러리 곡 → Songbook 신청목록(대기열) 추가
  */
+import { remoteIdFor, loadSongLinks } from './songbook-link-cache.js';
 import { invoke } from './tauri-bridge.js';
 import { showNotification } from './utils.js';
 import { normalizeSongKey } from './playback-queue.js';
@@ -35,15 +36,16 @@ function songIdFromPath(song) {
 }
 
 function resolveRemoteSongId(song, catalog) {
-  const fromPath = songIdFromPath(song);
+  const fromPath = remoteIdFor(song) || songIdFromPath(song);
   if (fromPath && (catalog || []).some((item) => item.id === fromPath)) {
     return fromPath;
   }
+  if (fromPath) return null;
   const key = normalizeSongKey(song?.title, song?.artist);
-  const match = (catalog || []).find(
+  const matches = (catalog || []).filter(
     (item) => normalizeSongKey(item?.title, item?.artist) === key,
   );
-  return match?.id || null;
+  return matches.length === 1 ? matches[0].id : null;
 }
 
 function friendlyRequestError(err) {
@@ -82,6 +84,7 @@ export async function addLibrarySongsToRequests(songs) {
     return { added: 0, skipped: 0, missing: 0 };
   }
 
+  await loadSongLinks();
   const catalog = await loadCatalog(slug);
   const nickname = await operatorNickname();
   let added = 0;

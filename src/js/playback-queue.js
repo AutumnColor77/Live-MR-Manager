@@ -1,6 +1,7 @@
 /**
  * Songbook 대기열 → 로컬 재생 큐 동기화 (수동 재생)
  */
+import { remoteIdFor, uuidFor } from './songbook-link-cache.js';
 import { state } from './state.js';
 import { invoke } from './tauri-bridge.js';
 import { showNotification } from './utils.js';
@@ -16,11 +17,13 @@ export function normalizeSongKey(title, artist) {
     .replace(/\s+/g, ' ')}`;
 }
 
-export function findLibrarySong(title, artist) {
+export function findLibrarySong(title, artist, songId) {
+  const uuid = uuidFor(songId);
+  if (uuid) return state.songLibrary.find(s => s.localUuid === uuid) || null;
   const key = normalizeSongKey(title, artist);
-  return (state.songLibrary || []).find(
-    (song) => normalizeSongKey(song?.title, song?.artist) === key,
-  ) || null;
+  const matches = (state.songLibrary || []).filter(song =>
+    (!songId || !remoteIdFor(song)) && normalizeSongKey(song?.title, song?.artist) === key);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function sortActiveRequests(requests) {
@@ -37,11 +40,12 @@ function sortActiveRequests(requests) {
 function buildQueueItems(requests) {
   const items = [];
   for (const req of sortActiveRequests(requests)) {
-    const song = findLibrarySong(req.title, req.artist);
+    const song = findLibrarySong(req.title, req.artist, req.songId);
     const playable = resolvePlayableAudioPath(song);
     if (!playable || isPlaceholderAudioPath(playable)) continue;
     items.push({
       requestId: req.id,
+      localUuid: song.localUuid,
       path: playable,
       title: req.title || song.title || '',
       artist: req.artist || song.artist || '',
@@ -56,7 +60,7 @@ function queueItemsEqual(a, b) {
   if (a.length !== b.length) return false;
   return a.every((item, i) => {
     const other = b[i];
-    return item.requestId === other.requestId && item.path === other.path && item.status === other.status;
+    return item.requestId === other.requestId && item.localUuid === other.localUuid && item.path === other.path && item.status === other.status;
   });
 }
 
@@ -121,6 +125,7 @@ export async function playQueueItem(item, { patchPlaying = true, slug, playNow =
   const { playTrack } = await import('./audio.js');
   const { selectTrack } = await import('./player.js');
   const index = (state.songLibrary || []).findIndex((s) => {
+    if (item.localUuid) return s.localUuid === item.localUuid;
     if (s.path === item.path) return true;
     return resolvePlayableAudioPath(s) === item.path;
   });

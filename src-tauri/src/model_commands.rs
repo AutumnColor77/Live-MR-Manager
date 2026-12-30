@@ -541,6 +541,7 @@ pub async fn youtube_metadata_fetcher(url: String) -> Result<SongMetadata, Strin
             let secs = m.duration.unwrap_or(0.0) as u64;
             let duration = format!("{}:{:02}", secs / 60, secs % 60);
             Ok(SongMetadata {
+                local_uuid: None, local_version: None,
                 id: None, title: m.title.unwrap_or_else(|| "Unknown Video".into()), 
                 thumbnail: m.thumbnail.unwrap_or_default(), duration,
                 source: "youtube".into(), path: url, pitch: Some(0.0), tempo: Some(1.0), volume: Some(100.0),

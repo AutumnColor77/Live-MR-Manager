@@ -1,15 +1,8 @@
-/**
- * Songbook 채널로 앱 라이브러리 Push
- * - 본인 채널만 (demo 차단)
- * - 없으면 Songbook 내 계정(/me)에서 채널을 만들도록 안내
- * - 신규 POST / 기존 PATCH (메타 갱신)
- * - 로컬에 없는 원격 곡은 enabled=false (공개 목록에서 제거, 신청 이력 FK 보존)
- * - 웹에서 추가한 곡(origin=web)은 앱에서 지운 적이 없으면 숨기지 않는다. origin이 없으면 push로 본다.
- * - 앱에서 삭제한 곡은 origin과 관계없이 웹에서 숨기고, 가져오기로 되돌리지 않는다.
- * - 로컬에 보낼 YouTube URL이 없으면 PATCH에서 originalUrl을 빼 원격 링크를 유지한다.
- * - isMr인 곡은 tags에 "MR"을 한 번만 붙인다. Pull은 MR 태그가 있을 때만 isMr를 켠다.
- */
+import { compareFields, equal, planSync, validateCatalog } from './songbook-plan.js';
+import { loadSongLinks } from './songbook-link-cache.js';
+import { syncDialog } from './songbook-report.js';
 import {
+  getSongbookChannels,
   applySongbookChannels,
   pickOwnChannel,
   songbookBase,
@@ -21,9 +14,9 @@ import { invoke } from './tauri-bridge.js';
 import { showNotification } from './utils.js';
 import { resolveMediaUrlFromRecord, pickSongbookPushOriginalUrl } from './youtube-utils.js';
 
-const SYNC_CONCURRENCY = 5;
+const SYNC_CONCURRENCY = 20;
 const DELETED_SONG_KEYS = 'songbook_deleted_keys';
-const songbookPlayableUrlCache = new Map();
+
 export const CHANNEL_SETUP_REQUIRED = 'CHANNEL_SETUP_REQUIRED';
 const CHANNEL_SETUP_TITLE = 'Songbook 채널이 필요합니다';
 const CHANNEL_SETUP_MESSAGE = '동기화하려면 Songbook 채널이 필요합니다. 웹사이트에서 채널을 만든 뒤 다시 동기화해 주세요.';
@@ -45,18 +38,10 @@ async function mapPool(items, concurrency, fn) {
     }
   }
 
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const settled = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+  const failed = settled.find(r => r.status === 'rejected');
+  if (failed) throw failed.reason;
   return results;
-}
-
-function normalizeKey(title, artist) {
-  return `${String(title || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ')}\0${String(artist || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ')}`;
 }
 
 function normalizeTags(tags) {
@@ -75,11 +60,6 @@ export function pushTags(song) {
   return isMr && !hasMrTag(tags) ? ['MR', ...tags] : tags;
 }
 
-/** Missing or unknown origin is treated as an app push. */
-function songOrigin(remote) {
-  return String(remote?.origin || '').trim().toLowerCase() === 'web' ? 'web' : 'push';
-}
-
 function readDeletedSongKeys() {
   try {
     const raw = JSON.parse(localStorage.getItem(DELETED_SONG_KEYS) || '[]');
@@ -88,50 +68,6 @@ function readDeletedSongKeys() {
   } catch {
     return new Set();
   }
-}
-
-function writeDeletedSongKeys(keys) {
-  localStorage.setItem(DELETED_SONG_KEYS, JSON.stringify([...keys]));
-}
-
-/** Remember a library delete so the next sync does not import that song again. */
-export function rememberSongbookDeletion(song) {
-  const title = String(song?.title || '').trim();
-  if (!title) return;
-  const keys = readDeletedSongKeys();
-  keys.add(normalizeKey(title, song?.artist));
-  writeDeletedSongKeys(keys);
-}
-
-/** Drop deletion marks for songs that are in the library again. */
-export function forgetSongbookDeletions(songs) {
-  const keys = readDeletedSongKeys();
-  if (!keys.size) return keys;
-  let changed = false;
-  for (const song of songs || []) {
-    const title = String(song?.title || '').trim();
-    if (!title) continue;
-    if (keys.delete(normalizeKey(title, song.artist))) changed = true;
-  }
-  if (changed) writeDeletedSongKeys(keys);
-  return keys;
-}
-
-/**
- * Remote songs Push may hide. Web-created songs stay unless the user deleted them in the app.
- * @param {object[]} remoteSongs
- * @param {Set<string>} localKeys normalizeKey(title, artist)
- * @param {Set<string>} [deletedKeys]
- */
-export function remoteSongsToDisable(remoteSongs, localKeys, deletedKeys) {
-  const deleted = deletedKeys instanceof Set ? deletedKeys : new Set();
-  return remoteSongs.filter((s) => {
-    if (!s?.id || s.enabled === false) return false;
-    const key = normalizeKey(s.title, s.artist);
-    if (localKeys.has(key)) return false;
-    if (songOrigin(s) === 'web' && !deleted.has(key)) return false;
-    return true;
-  });
 }
 
 function tagsEqual(a, b) {
@@ -207,9 +143,7 @@ export async function lookupSongbookPlayableUrl(song) {
   const path = String(song?.path || '').trim();
   const match = /^songbook:song:(.+)$/.exec(path);
   if (!match) return null;
-  if (songbookPlayableUrlCache.has(path)) {
-    return songbookPlayableUrlCache.get(path);
-  }
+
 
   try {
     const { token } = await getAuthOrThrow();
@@ -218,19 +152,18 @@ export async function lookupSongbookPlayableUrl(song) {
     const listUrl = `${base}/api/c/${encodeURIComponent(channel.slug)}/admin/songs`;
     const res = await songbookFetch(listUrl, { headers: authHeaders(token) });
     if (!res.ok) {
-      songbookPlayableUrlCache.set(path, null);
+
       return null;
     }
     const json = await res.json();
     const songs = Array.isArray(json?.songs) ? json.songs : [];
     const remoteId = match[1];
-    const remote = songs.find((entry) => String(entry?.id || '') === remoteId)
-      || songs.find((entry) => normalizeKey(entry?.title, entry?.artist) === normalizeKey(song?.title, song?.artist));
+    const remote = songs.find((entry) => String(entry?.id || '') === remoteId);
     const url = resolveRemoteMediaUrl(remote);
-    songbookPlayableUrlCache.set(path, url || null);
+
     return url || null;
   } catch {
-    songbookPlayableUrlCache.set(path, null);
+
     return null;
   }
 }
@@ -274,26 +207,7 @@ function buildMetaPayload(song) {
     difficulty: mapSongbookDifficulty(song),
     donationAmount: mapSongbookDonationAmount(song),
     originalUrl: pickOriginalUrl(song),
-    enabled: true,
   };
-}
-
-function localHttpThumbnail(song) {
-  const raw = String(song?.thumbnail || '').trim();
-  if (/^https?:\/\//i.test(raw) && raw.length <= 2048) return raw;
-  return '';
-}
-
-function thumbnailNeedsUpload(song, remoteThumb) {
-  const raw = String(song?.thumbnail || '').trim();
-  if (!raw) return false;
-  const httpThumb = localHttpThumbnail(song);
-  if (httpThumb) {
-    return thumbnailNeedsPatch(remoteThumb, httpThumb);
-  }
-  const remote = String(remoteThumb || '').trim();
-  if (!remote) return true;
-  return false;
 }
 
 async function buildPostPayload(song) {
@@ -311,38 +225,7 @@ async function buildPostPayload(song) {
  */
 export function buildSongbookMetaPatch(song, existing) {
   const meta = withoutEmptyOriginalUrl(buildMetaPayload(song));
-  if (!needsMetaPatch(existing, meta) && existing?.enabled !== false) return null;
-  return { ...meta, enabled: true };
-}
-
-/** PATCH payload; null if nothing to send. */
-async function buildPatchPayload(song, existing) {
-  const meta = withoutEmptyOriginalUrl(buildMetaPayload(song));
-  const httpThumb = localHttpThumbnail(song);
-  const metaPatch = needsMetaPatch(existing, meta);
-  const thumbPatch = thumbnailNeedsUpload(song, existing.thumbnail);
-
-  if (!metaPatch && !thumbPatch && existing.enabled !== false) {
-    return null;
-  }
-
-  const payload = { ...meta, enabled: true };
-  if (thumbPatch) {
-    payload.thumbnail = await prepareSongbookThumbnail(song);
-  } else if (httpThumb) {
-    payload.thumbnail = httpThumb;
-  }
-  return payload;
-}
-
-function thumbnailNeedsPatch(remoteThumb, localThumb) {
-  const remote = String(remoteThumb || '').trim();
-  const local = String(localThumb || '').trim();
-  if (!local) return false;
-  if (!remote) return true;
-  // http(s) URL이 바뀐 경우만 갱신 (data URL은 재인코딩마다 달라져 스킵)
-  if (/^https?:\/\//i.test(local) && remote !== local) return true;
-  return false;
+  return needsMetaPatch(existing, meta) ? meta : null;
 }
 
 function needsMetaPatch(remote, localPayload) {
@@ -385,13 +268,6 @@ function needsMetaPatch(remote, localPayload) {
     const remoteUrl = String(remote.originalUrl || remote.original_url || '').trim();
     if (remoteUrl !== localUrl) return true;
   }
-  if (remote.enabled === false) return true;
-  return false;
-}
-
-function needsPatch(remote, localPayload) {
-  if (needsMetaPatch(remote, localPayload)) return true;
-  if (thumbnailNeedsPatch(remote.thumbnail, localPayload.thumbnail)) return true;
   return false;
 }
 
@@ -518,189 +394,6 @@ async function resolveOwnChannel(token) {
   throw channelSetupRequired();
 }
 
-/**
- * @returns {Promise<{ added: number, updated: number, removed: number, skipped: number, failed: number, total: number, slug: string }>}
- */
-export async function pushLibraryToSongbook({ onProgress } = {}) {
-  const { token } = await getAuthOrThrow();
-  const channel = await resolveOwnChannel(token);
-  const slug = channel.slug;
-
-  const base = songbookBase();
-  const headers = authHeaders(token);
-  const listUrl = `${base}/api/c/${encodeURIComponent(slug)}/admin/songs`;
-
-  const remoteRes = await songbookFetch(listUrl, { headers });
-  if (remoteRes.status === 401) throw new Error('AUTH_EXPIRED');
-  if (remoteRes.status === 404) {
-    throw new Error(`채널 '${slug}'을(를) 찾을 수 없습니다.`);
-  }
-  if (!remoteRes.ok) {
-    throw new Error(`원격 목록 조회 실패 (${remoteRes.status})`);
-  }
-
-  const remoteJson = await remoteRes.json();
-  const remoteSongs = Array.isArray(remoteJson?.songs) ? remoteJson.songs : [];
-  const remoteByKey = new Map(
-    remoteSongs.map((s) => [normalizeKey(s.title, s.artist), s]),
-  );
-
-  const localSongs = await invoke('get_songs');
-  const list = Array.isArray(localSongs) ? localSongs : [];
-  const localKeys = new Set();
-  for (const song of list) {
-    const meta = buildMetaPayload(song);
-    if (!meta.title) continue;
-    localKeys.add(normalizeKey(meta.title, meta.artist));
-  }
-  const deletedKeys = forgetSongbookDeletions(list);
-  const toDisable = remoteSongsToDisable(remoteSongs, localKeys, deletedKeys);
-
-  const stats = {
-    added: 0,
-    updated: 0,
-    removed: 0,
-    skipped: 0,
-    failed: 0,
-    completed: 0,
-  };
-  const workTotal = list.length + toDisable.length;
-
-  const reportProgress = () => {
-    onProgress?.({
-      phase: 'push',
-      index: stats.completed,
-      total: workTotal,
-      added: stats.added,
-      updated: stats.updated,
-      removed: stats.removed,
-      skipped: stats.skipped,
-      failed: stats.failed,
-    });
-  };
-
-  let progressLock = Promise.resolve();
-  const bumpProgress = (delta) => {
-    progressLock = progressLock.then(() => {
-      stats.added += delta.added || 0;
-      stats.updated += delta.updated || 0;
-      stats.skipped += delta.skipped || 0;
-      stats.failed += delta.failed || 0;
-      stats.completed += 1;
-      reportProgress();
-    });
-    return progressLock;
-  };
-
-  reportProgress();
-
-  await mapPool(list, SYNC_CONCURRENCY, async (song) => {
-    const delta = { added: 0, updated: 0, skipped: 0, failed: 0 };
-    const meta = buildMetaPayload(song);
-    if (!meta.title) {
-      delta.skipped = 1;
-      await bumpProgress(delta);
-      return;
-    }
-
-    const key = normalizeKey(meta.title, meta.artist);
-    localKeys.add(key);
-    const existing = remoteByKey.get(key);
-
-    try {
-      if (existing?.id) {
-        const payload = await buildPatchPayload(song, existing);
-        if (!payload) {
-          delta.skipped = 1;
-        } else {
-          const res = await songbookFetch(`${listUrl}/${encodeURIComponent(existing.id)}`, {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify(payload),
-          });
-          if (res.ok) {
-            delta.updated = 1;
-            const body = await res.json().catch(() => null);
-            if (body?.song) remoteByKey.set(key, body.song);
-          } else {
-            delta.failed = 1;
-            console.warn('[SongbookSync] PATCH failed', res.status, await res.text().catch(() => ''));
-          }
-        }
-      } else {
-        const payload = await buildPostPayload(song);
-        const res = await songbookFetch(listUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) {
-          delta.added = 1;
-          const body = await res.json().catch(() => null);
-          if (body?.song) remoteByKey.set(key, body.song);
-          else remoteByKey.set(key, { ...payload, id: 'pending' });
-        } else {
-          delta.failed = 1;
-          console.warn('[SongbookSync] POST failed', res.status, await res.text().catch(() => ''));
-        }
-      }
-    } catch (err) {
-      delta.failed = 1;
-      console.warn('[SongbookSync] request error', err);
-    }
-
-    await bumpProgress(delta);
-  });
-
-  // 앱 라이브러리에 없는 원격 곡 → 공개 목록에서 숨김 (재동기화 시 enabled 복구).
-  // origin=web 은 앱에서 삭제한 곡만 숨긴다. 한 번도 지우지 않은 웹 곡은 이어서 가져온다.
-  // TODO: PUT /songs/sync 의 disableMissing 으로 옮기면 서버가 origin=web 을 지켜 준다. 이번엔 곡별 PATCH를 유지한다.
-  let disableProgressLock = Promise.resolve();
-
-  await mapPool(toDisable, SYNC_CONCURRENCY, async (remote) => {
-    let removedDelta = 0;
-    let failedDelta = 0;
-    try {
-      const res = await songbookFetch(`${listUrl}/${encodeURIComponent(remote.id)}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ enabled: false }),
-      });
-      if (res.ok) {
-        removedDelta = 1;
-      } else {
-        failedDelta = 1;
-        console.warn(
-          '[SongbookSync] disable failed',
-          res.status,
-          await res.text().catch(() => ''),
-        );
-      }
-    } catch (err) {
-      failedDelta = 1;
-      console.warn('[SongbookSync] disable error', err);
-    }
-
-    disableProgressLock = disableProgressLock.then(() => {
-      stats.removed += removedDelta;
-      stats.failed += failedDelta;
-      stats.completed += 1;
-      reportProgress();
-    });
-    await disableProgressLock;
-  });
-
-  return {
-    added: stats.added,
-    updated: stats.updated,
-    removed: stats.removed,
-    skipped: stats.skipped,
-    failed: stats.failed,
-    total: list.length,
-    slug,
-  };
-}
-
 export function applyRemoteMetaToLocal(local, remote) {
   const next = { ...local };
   next.title = String(remote.title || local.title || '').trim() || local.title;
@@ -778,113 +471,6 @@ function buildImportedSong(remote) {
   };
 }
 
-/**
- * Pull enabled (and all admin-visible) remote songs into local library.
- * @returns {Promise<{ added: number, updated: number, placeholders: number, skipped: number, total: number, slug: string }>}
- */
-export async function pullLibraryFromSongbook({ onProgress } = {}) {
-  const { token } = await getAuthOrThrow();
-  const channel = await resolveOwnChannel(token);
-  const slug = channel.slug;
-
-  const base = songbookBase();
-  const headers = authHeaders(token);
-  const listUrl = `${base}/api/c/${encodeURIComponent(slug)}/admin/songs`;
-
-  const remoteRes = await songbookFetch(listUrl, { headers });
-  if (remoteRes.status === 401) throw new Error('AUTH_EXPIRED');
-  if (remoteRes.status === 404) {
-    throw new Error(`채널 '${slug}'을(를) 찾을 수 없습니다.`);
-  }
-  if (!remoteRes.ok) {
-    throw new Error(`원격 목록 조회 실패 (${remoteRes.status})`);
-  }
-
-  const remoteJson = await remoteRes.json();
-  const deletedKeys = readDeletedSongKeys();
-  const remoteSongs = (Array.isArray(remoteJson?.songs) ? remoteJson.songs : []).filter(
-    (s) => s && s.enabled !== false && !deletedKeys.has(normalizeKey(s.title, s.artist)),
-  );
-
-  const localSongs = await invoke('get_songs');
-  const library = Array.isArray(localSongs) ? [...localSongs] : [];
-  const byKey = new Map(library.map((s) => [normalizeKey(s.title, s.artist), s]));
-
-  let added = 0;
-  let updated = 0;
-  let placeholders = 0;
-  let skipped = 0;
-  const merged = [...library];
-
-  const reportPull = (index) => {
-    onProgress?.({
-      phase: 'pull',
-      index,
-      total: remoteSongs.length,
-      added,
-      updated,
-      placeholders,
-      skipped,
-    });
-  };
-
-  reportPull(0);
-
-  for (let i = 0; i < remoteSongs.length; i++) {
-    const remote = remoteSongs[i];
-    const title = String(remote.title || '').trim();
-    if (!title) {
-      skipped += 1;
-      reportPull(i + 1);
-      continue;
-    }
-    const key = normalizeKey(title, remote.artist);
-    const existing = byKey.get(key);
-    if (existing) {
-      const next = applyRemoteMetaToLocal(existing, remote);
-      const idx = merged.findIndex((s) => s === existing || normalizeKey(s.title, s.artist) === key);
-      if (idx >= 0) {
-        merged[idx] = next;
-        byKey.set(key, next);
-        updated += 1;
-      } else {
-        skipped += 1;
-      }
-    } else {
-      const created = buildImportedSong(remote);
-      merged.push(created);
-      byKey.set(key, created);
-      added += 1;
-      if (created.source === 'songbook') placeholders += 1;
-    }
-    reportPull(i + 1);
-  }
-
-  if (added > 0 || updated > 0) {
-    onProgress?.({
-      phase: 'save',
-      index: 0,
-      total: 1,
-      added,
-      updated,
-      placeholders,
-      skipped,
-    });
-    await invoke('save_library', { songs: merged });
-  }
-
-  songbookPlayableUrlCache.clear();
-
-  return {
-    added,
-    updated,
-    placeholders,
-    skipped,
-    total: remoteSongs.length,
-    slug,
-  };
-}
-
 /** Push is the slow network half; pull and save share the rest so the bar only moves forward. */
 const PUSH_PROGRESS_WEIGHT = 85;
 
@@ -909,7 +495,7 @@ export function formatSongbookSyncProgress(progress) {
   const indeterminate = phase === 'prepare';
   const phaseLabel = {
     prepare: '목록 확인 중',
-    push: '보내는 중',
+    push: '동기화 중',
     pull: '가져오는 중',
     save: '저장 중',
   }[phase];
@@ -1008,7 +594,24 @@ function setSyncBusy(busy) {
   });
 }
 
+function renderSyncReport(channelId, lines) {
+  const panel = document.getElementById('songbook-sync-report');
+  if (!panel) return;
+  const output = panel.querySelector('div');
+  const key = 'songbook_last_sync:' + channelId;
+  let value = '';
+  if (channelId && lines) {
+    value = [new Date().toLocaleString('ko-KR'), ...lines].join('\n');
+    try { localStorage.setItem(key, value); } catch { /* Storage quota must not interrupt sync. */ }
+  } else if (channelId) {
+    try { value = localStorage.getItem(key) || ''; } catch { /* Storage unavailable. */ }
+  }
+  output.textContent = value;
+  panel.hidden = !value;
+}
+
 export function setSongbookSyncVisible(visible) {
+  renderSyncReport(visible && pickOwnChannel(getSongbookChannels())?.id);
   document.querySelectorAll('[data-songbook-sync-visible]').forEach((el) => {
     el.hidden = !visible;
   });
@@ -1039,6 +642,7 @@ export function updateSongbookChannelLabel(channel, channels) {
       el.textContent = '로그인하면 연결된 채널이 표시됩니다.';
     }
   }
+  renderSyncReport(own?.id);
   refreshChannelActionVisibility(own);
 }
 
@@ -1092,6 +696,14 @@ async function handleSyncError(err, stage) {
     await promptOpenSongbookChannelSetup();
     return;
   }
+  if (['REQUEST','NETWORK'].includes(err?.message)) {
+    showNotification('노래책에 연결하지 못했습니다. 연결 상태를 확인한 뒤 다시 동기화해 주세요.', 'error');
+    return;
+  }
+  if (err?.message === 'CHANNEL_CHANGED') {
+    showNotification('계정 또는 채널이 변경되어 동기화를 중단했습니다.', 'warning');
+    return;
+  }
   if (err?.message === 'AUTH_EXPIRED') {
     await handleAuthExpired();
     return;
@@ -1103,36 +715,322 @@ async function handleSyncError(err, stage) {
   showNotification(songbookErrorMessage(err, fallback), 'error');
 }
 
+let syncing = false;
+const fieldNames = {
+  title: '제목', artist: '가수', genre: '장르', category: '카테고리', tags: '태그',
+  songKey: '키', bpm: 'BPM', difficulty: '난이도', donationAmount: '신청 가격',
+  originalUrl: '원본 링크', thumbnail: '썸네일',
+};
+
+function localFields(song) {
+  const meta = buildMetaPayload(song);
+  meta.originalUrl ||= null;
+  return { ...meta, tags: meta.tags.slice().sort(), thumbnail: song.thumbnail || '' };
+}
+
+function remoteFields(song) {
+  return Object.fromEntries(Object.keys(fieldNames).map(k => [k, k === 'tags' ? normalizeTags(song.tags).sort()
+    : k === 'thumbnail' ? resolveRemoteThumbnail(song.thumbnail) : song[k] ?? null]));
+}
+
+function applyFields(song, changes) {
+  const next = { ...song };
+  for (const [k, value] of Object.entries(changes)) {
+    if (k === 'category') {
+      next.categories = [...new Set([value, ...(song.categories || []).slice(1)].filter(Boolean))];
+      next.curationCategory = value || null;
+    } else if (k === 'originalUrl') {
+      next.originalUrl = value;
+      if (value && song.path.startsWith('songbook:')) {
+        const url = resolveRemoteMediaUrl({originalUrl:value});
+        if (url) { next.path = url; next.source = 'youtube'; }
+      }
+    } else next[k] = value;
+  }
+  if (hasMrTag(next.tags)) next.isMr = true;
+  return next;
+}
+
+async function requestJson(url, headers, method = 'GET', data, guard) {
+  for (let attempt = 0; ; attempt++) {
+    if (guard) await guard();
+    let response;
+    try {
+      response = await songbookFetch(url, { headers, method, body: data && JSON.stringify(data) });
+    } catch {
+      if (attempt >= 3) throw new Error('NETWORK');
+    }
+    if (response?.ok) return response.json();
+    if (response?.status === 401) throw new Error('AUTH_EXPIRED');
+    if (response?.status === 409) throw new Error('CONFLICT');
+    if (attempt >= 3 || (response && response.status < 500 && response.status !== 429)) throw new Error('REQUEST');
+    await new Promise(resolve => setTimeout(resolve, response?.status === 429 ? 61000 : 500 * 2 ** attempt));
+  }
+}
+
+// Queue nearby writes together without exceeding the desktop IPC body limit.
+function batchWriter(url, headers, channelId, guard) {
+  let queue = [], timer;
+  async function flush() {
+    const batch = queue;
+    queue = [];
+    timer = null;
+    try {
+      const result = await requestJson(url + '/sync', headers, 'PUT', {
+        syncVersion:2, channelId, songs:batch.map(job => job.payload),
+      }, guard);
+      if (result.syncVersion !== 2 || result.results?.length !== batch.length) throw new Error('REQUEST');
+      for (const [index, job] of batch.entries()) {
+        const item = result.results[index];
+        if (item?.status === 409 || item?.status === 404) job.reject(new Error('CONFLICT'));
+        else if (item?.status === 503 && job.attempt < 3) {
+          setTimeout(() => enqueue({ ...job, attempt:job.attempt + 1 }), 500 * 2 ** job.attempt);
+        } else if (item?.status !== 200 && item?.status !== 201) job.reject(new Error('REQUEST'));
+        else job.resolve(item);
+      }
+    } catch (e) {
+      batch.forEach(job => job.reject(e));
+    }
+  }
+  function enqueue(job) {
+    if (queue.length && (queue.length >= 20 || queue.reduce((sum,j) => sum+j.size, job.size) > 480000)) {
+      clearTimeout(timer);
+      void flush();
+    }
+    queue.push(job);
+    timer ??= setTimeout(flush, 35);
+  }
+  return payload => new Promise((resolve,reject) => enqueue({
+    payload, resolve, reject, attempt:0, size:new TextEncoder().encode(JSON.stringify(payload)).length,
+  }));
+}
+
+async function syncChannel(only = null) {
+  const { token } = await getAuthOrThrow();
+  const channel = await resolveOwnChannel(token);
+  const channelId = channel.id;
+  if (!channelId) throw new Error('채널 ID가 없어 동기화를 중단했습니다.');
+  if (only && only.channelId !== channelId) throw new Error('CHANNEL_CHANGED');
+  const headers = authHeaders(token);
+  const url = songbookBase() + '/api/c/' + encodeURIComponent(channel.slug) + '/admin/songs';
+  const [catalog, local, links] = await Promise.all([
+    requestJson(url, headers), invoke('get_songs'), invoke('songbook_links', { channelId }),
+  ]);
+  const remote = validateCatalog(catalog, channelId);
+  const taskId = t => t.song?.localUuid || t.link?.localUuid || t.web.id;
+  const tasks = planSync(local, remote, links, readDeletedSongKeys()).filter(t => !only || only.ids.has(taskId(t)));
+  const counts = { created:0, imported:0, changed:0, hidden:0, skipped:0 };
+  const errors = [], conflicts = [], retry = new Set();
+  const hides = tasks.filter(t => t.kind === 'hide').length;
+  const allowHide = !hides || (hides < 10 && hides < remote.filter(s => s.enabled).length * 0.2)
+    || await syncDialog('웹 곡 숨김 확인', [channel.name + ' · 앱에서 삭제한 ' + hides + '곡을 웹에서도 숨길까요?'],
+      [['yes','숨기기'],['','다음에']]);
+  const first = tasks.some(t => t.kind === 'create' && !t.link) &&
+    (!links.length || localStorage.getItem('songbook_upload_consent:' + channelId) !== 'yes');
+  const allowCreate = !first || await syncDialog('노래책 연결', [
+    '채널 /' + channel.slug + '에 앱의 미연결 곡 ' + tasks.filter(t => t.kind === 'create').length + '곡을 공개 등록할까요?',
+  ], [['yes','등록'],['','보류']]);
+  if (first && allowCreate) localStorage.setItem('songbook_upload_consent:' + channelId, 'yes');
+  const issues = [];
+  const usedPaths = new Set(local.map(s => s.path));
+  const localIds = new Set(local.map(s => s.localUuid));
+  const taken = new Set(links.filter(l => localIds.has(l.localUuid)).map(l => l.remoteSongId));
+  let done = 0, stopped = false;
+
+  async function guard() {
+    if (stopped || (await invoke('get_songbook_auth'))?.token !== token ||
+        pickOwnChannel(getSongbookChannels())?.id !== channelId) {
+      stopped = true;
+      throw new Error('CHANNEL_CHANGED');
+    }
+  }
+
+  const write = batchWriter(url, headers, channelId, guard);
+
+  async function process(task, choice = '') {
+    const { song, link, kind } = task;
+    let web = task.web;
+    const localUuid = song?.localUuid || link?.localUuid || crypto.randomUUID();
+    const expectedVersion = song?.localVersion ?? null;
+    const title = song?.title || web?.title || '삭제된 곡';
+    const commit = async (status, updated = null, snapshot = link?.baseSnapshot, deleted = !!link?.deleted) => {
+      await guard();
+      return invoke('songbook_commit', { channelId, expectedVersion, song: updated, link: {
+        localUuid, remoteSongId: web?.id || link?.remoteSongId || null,
+        remoteRevision: ['ok','hidden'].includes(status) ? web?.revision ?? null : link?.remoteRevision ?? null,
+        baseSnapshot: snapshot ?? null, syncStatus: status, deleted,
+        lastError: status === 'failed' ? '동기화 실패' : null,
+      }});
+    };
+    const defer = (lines, actions) => {
+      issues.push({ task, lines, actions, title });
+    };
+    const patch = async fields => {
+      await guard();
+      const result = await write({ ...fields, id:web.id, expectedRevision:web.revision });
+      if (result.song?.id !== web.id || result.song.revision !== web.revision + 1) throw new Error('CONFLICT');
+      web = result.song;
+    };
+
+    try {
+      if (kind === 'ambiguous') {
+        const candidates = task.candidates.filter(candidate => !taken.has(candidate.id));
+        if (!candidates.length) {
+          conflicts.push(title + ' · 이미 연결된 곡이거나 웹 곡을 찾지 못했습니다.');
+          return;
+        }
+        return defer(['연결할 웹 곡을 선택하세요. 같은 이름의 다른 MR일 수 있습니다.',
+          ...candidates.map((s,i) => (i+1) + '. ' + s.artist + ' · ' + s.title + ' · ' + (s.originalUrl || s.id))],
+          candidates.map((s,i) => [s.id, (i+1) + '번 연결']));
+      }
+      if (kind === 'missing' && !choice) return defer(['웹에서 삭제된 곡입니다. 로컬 곡은 유지됩니다.'],
+        [['create','웹에 다시 등록'],['detach','연결 해제']]);
+      if (choice === 'detach') { await commit('detached', null, null, false); return; }
+      if (kind === 'ack') { await commit('hidden', null, undefined, false); return; }
+      if (kind === 'legacy' && !choice) return defer(['이전 버전에 같은 제목의 삭제 기록이 있습니다. 현재 채널의 곡인지 확인해 주세요.'],
+        [['import','앱으로 가져오기'],['hide','웹에서 숨기기']]);
+      if ((kind === 'hide' && choice !== 'restore') || choice === 'hide') {
+        if (!allowHide && kind === 'hide') { counts.skipped++; return; }
+        if (task.conflict && !choice) return defer(['앱에서 삭제한 뒤 웹에서 수정된 곡입니다.'],
+          [['hide','웹에서도 숨기기'],['restore','웹 곡 복원']]);
+        await patch({enabled:false});
+        await commit('hidden', null, undefined, false);
+        counts.hidden++;
+        return;
+      }
+      let next = song, changed = false;
+      if (!song) {
+        next = { ...buildImportedSong(web), localUuid, donationAmount: web.donationAmount ?? null };
+        if (usedPaths.has(next.path)) {
+          next.path = 'songbook:song:' + web.id;
+          next.source = 'songbook';
+        }
+        usedPaths.add(next.path);
+        changed = true;
+      } else if (!web) {
+        if (!allowCreate) { counts.skipped++; return; }
+        const payload = await buildPostPayload(song);
+        await guard();
+        if (!link) await commit('pending');
+        const result = await write({ ...payload, requestId:localUuid });
+        if (!result.song?.id || !result.song.revision) throw new Error('REQUEST');
+        web = result.song;
+        if (result.status === 200 && !equal(remoteFields(web), localFields(song))) throw new Error('CONFLICT');
+      } else {
+        const a = localFields(song), b = remoteFields(web);
+        const base = link?.baseSnapshot ? JSON.parse(link.baseSnapshot) : null;
+        const { push, pull, conflicts: fields } = compareFields(a, b, base, choice);
+        if (task.restored && !choice && !fields.length) return defer(['숨긴 곡과 연결할 수 있습니다. 웹 공개 상태를 선택하세요.'],
+          [['publish','다시 공개'],['private','숨김 유지']]);
+        if (fields.length && choice !== 'local' && choice !== 'remote') {
+          const show = (k,v) => k === 'thumbnail' ? (v ? '이미지 있음' : '없음') : String(v ?? '없음').slice(0,150);
+          return defer(fields.map(k => fieldNames[k] + '　앱 ' + show(k,a[k]) + '　/　웹 ' + show(k,b[k])),
+            [['local','앱 내용 유지'],['remote','노래책 내용 유지']]);
+        }
+        if (choice === 'publish' || task.publish) push.enabled = true;
+        if ('thumbnail' in push && push.thumbnail) {
+          push.thumbnail = await prepareSongbookThumbnail(song);
+          if (!push.thumbnail) throw new Error('THUMBNAIL');
+        }
+        if (Object.keys(push).length) { await patch(push); changed = true; }
+        if (Object.keys(pull).length) { next = applyFields(song, pull); changed = true; }
+        if (!changed && link?.syncStatus === 'ok' && link.remoteRevision === web.revision) {
+          counts.skipped++;
+          return;
+        }
+      }
+      await commit('ok', next === song ? null : next, JSON.stringify({local:localFields(next),remote:remoteFields(web)}), false);
+      if (!song) counts.imported++;
+      else if (!task.web) counts.created++;
+      else if (changed) counts.changed++;
+      else counts.skipped++;
+    } catch (e) {
+      if (['AUTH_EXPIRED','CHANNEL_CHANGED'].includes(e?.message)) { stopped = true; throw e; }
+      const conflict = e?.message === 'CONFLICT' || e === 'LOCAL_CHANGED';
+      if (conflict) conflicts.push(title + ' · 변경 감지, 다시 동기화해 주세요.');
+      else { errors.push(title + ' · 저장 또는 통신 실패'); retry.add(taskId(task)); }
+      if (!task.restored && (song || link)) await commit(conflict ? 'conflict' : 'failed').catch(() => {});
+    }
+  }
+
+  await mapPool(tasks, SYNC_CONCURRENCY, async task => {
+    if (stopped) return;
+    await process(task);
+    setSyncProgress({phase:'push',index:++done,total:tasks.length});
+  });
+  if (issues.length) {
+    const resolve = await syncDialog('확인이 필요한 곡 ' + issues.length + '개', issues.map(i => i.title),
+      [['review','곡별 확인'],['','나중에']]);
+    for (const { task, title, lines, actions } of issues) {
+      let choice = resolve && await syncDialog(title, lines, [...actions,['','나중에']]);
+      if (task.restored && !task.web?.enabled && ['remote','local'].includes(choice)) {
+        const visibility = await syncDialog(title, ['웹 공개 상태를 선택하세요.'],
+          [['publish','다시 공개'],['private','숨김 유지'],['','나중에']]);
+        if (!visibility) choice = '';
+        task.publish = visibility === 'publish';
+      }
+      if (!choice) {
+        conflicts.push(title + ' · 보류');
+        if (task.link) {
+          await guard();
+          await invoke('songbook_commit', {channelId, expectedVersion:task.song?.localVersion ?? null,
+            song:null, link:{...task.link, syncStatus:'conflict'}}).catch(() => {});
+        }
+        continue;
+      }
+      await guard();
+      if (task.kind === 'ambiguous') {
+        if (taken.has(choice)) { conflicts.push(title + ' · 다른 곡에 이미 연결됨'); continue; }
+        task.web = task.candidates.find(s => s.id === choice);
+        task.kind = 'merge';
+        task.restored = !task.web.enabled;
+        taken.add(choice);
+      }
+      const current = validateCatalog(await requestJson(url, headers), channelId);
+      const localNow = await invoke('get_songs');
+      if (current.find(s => s.id === task.web?.id)?.revision !== task.web?.revision ||
+          (task.song && localNow.find(s => s.localUuid === task.song.localUuid)?.localVersion !== task.song.localVersion)) {
+        conflicts.push(title + ' · 변경 감지, 다시 동기화해 주세요.');
+        continue;
+      }
+      await process(task, task.candidates?.some(s => s.id === choice) ? '' : choice);
+    }
+  }
+  setSyncProgress({phase:'save',index:1,total:1});
+  await reloadLibraryAfterPull();
+  await loadSongLinks(true);
+  const summary = ['웹 등록 ' + counts.created + ' · 가져오기 ' + counts.imported + ' · 수정 ' + counts.changed,
+    '숨김 ' + counts.hidden + ' · 건너뜀 ' + counts.skipped + ' · 보류 ' + conflicts.length + ' · 실패 ' + errors.length];
+  await guard();
+  renderSyncReport(channelId, [only ? '실패 항목 재시도' : '전체 동기화', ...summary, ...conflicts, ...errors]);
+  if (errors.length || conflicts.length) {
+    const again = await syncDialog('동기화 결과', [...summary,...conflicts,...errors],
+      [...(retry.size ? [['retry','실패 항목 재시도']] : []), ['','닫기']]);
+    if (again) { await guard(); return { ids:retry, channelId }; }
+  } else showNotification(summary.join(' · '), 'success');
+  return null;
+}
+
 async function runSyncFromUi(trigger) {
-  if (trigger?.disabled) return;
+  if (syncing || trigger?.disabled) return;
+  syncing = true;
   setSyncBusy(true);
-  setSyncProgress({ phase: 'prepare', index: 0, total: 0 });
-  let pushed = null;
   try {
-    const onProgress = (progress) => setSyncProgress(progress);
-    pushed = await pushLibraryToSongbook({ onProgress });
-    const pulled = await pullLibraryFromSongbook({ onProgress });
-    await reloadLibraryAfterPull();
-    const parts = [
-      `보냄 추가 ${pushed.added}`,
-      `갱신 ${pushed.updated}`,
-      `제거 ${pushed.removed}`,
-      `가져옴 추가 ${pulled.added}`,
-      `갱신 ${pulled.updated}`,
-    ];
-    if (pulled.placeholders) parts.push(`플레이스홀더 ${pulled.placeholders}`);
-    if (pushed.failed) parts.push(`실패 ${pushed.failed}`);
-    showNotification(
-      `Songbook 동기화 완료 (${pushed.slug || pulled.slug}): ${parts.join(' · ')}`,
-      pushed.failed ? 'warning' : 'success',
-    );
+    let only = null;
+    do {
+      setSyncProgress({phase:'prepare',index:0,total:0});
+      only = await syncChannel(only);
+    } while (only);
   } catch (err) {
-    await handleSyncError(err, pushed ? 'pull' : 'push');
+    await reloadLibraryAfterPull().catch(() => {});
+    await handleSyncError(err, 'sync');
   } finally {
     setSyncProgress(null);
     setSyncBusy(false);
+    syncing = false;
   }
 }
+
 
 async function runCreateChannelFromUi(trigger) {
   if (trigger?.disabled) return;

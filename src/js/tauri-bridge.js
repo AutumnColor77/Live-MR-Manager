@@ -36,6 +36,8 @@ export async function invoke(command, args = {}) {
 
   // Provide mock responses for common initialization calls
   switch (command) {
+    case "songbook_links":
+    case "get_songs":
     case "load_library":
       return [];
     case "check_model_ready":

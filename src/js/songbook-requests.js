@@ -157,7 +157,7 @@ async function handleAuthExpired() {
 
 function queueActionsHtml(item) {
   const id = escapeHtml(item.id);
-  const local = findLibrarySong(item.title, item.artist);
+  const local = findLibrarySong(item.title, item.artist, item.songId);
   const playable = resolvePlayableAudioPath(local);
   const hasLocal = Boolean(playable) && !isPlaceholderAudioPath(playable);
   const localBadge = hasLocal
@@ -840,7 +840,7 @@ async function handleRequestAction(id, act) {
     busy = true;
     try {
       if (act === 'playing') {
-        const song = findLibrarySong(item.title, item.artist);
+        const song = findLibrarySong(item.title, item.artist, item.songId);
         const playable = resolvePlayableAudioPath(song);
         if (!playable || isPlaceholderAudioPath(playable)) {
           showNotification('라이브러리에 재생 가능한 음원이 없습니다.', 'warning');
@@ -852,6 +852,7 @@ async function handleRequestAction(id, act) {
         markAutoPlayedRequest(id);
         await playQueueItem({
           requestId: id,
+          localUuid: song.localUuid,
           path: playable,
           title: item.title,
           artist: item.artist,
@@ -877,7 +878,7 @@ async function handleRequestAction(id, act) {
   busy = true;
   try {
     if (act === 'playing') {
-      const song = findLibrarySong(item.title, item.artist);
+      const song = findLibrarySong(item.title, item.artist, item.songId);
       const playable = resolvePlayableAudioPath(song);
       if (!playable || isPlaceholderAudioPath(playable)) {
         showNotification('라이브러리에 재생 가능한 음원이 없습니다.', 'warning');
@@ -888,6 +889,7 @@ async function handleRequestAction(id, act) {
       markAutoPlayedRequest(id);
       await playQueueItem({
         requestId: id,
+        localUuid: song.localUuid,
         path: playable,
         title: item.title,
         artist: item.artist,

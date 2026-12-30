@@ -2,16 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRemoteMetaToLocal,
   buildSongbookMetaPatch,
-  forgetSongbookDeletions,
   formatSongbookSyncProgress,
   pushTags,
-  rememberSongbookDeletion,
-  remoteSongsToDisable,
 } from '../src/js/songbook-sync.js';
-
-function localKey(title, artist) {
-  return `${String(title).trim().toLowerCase()}\0${String(artist).trim().toLowerCase()}`;
-}
 
 function matchedRemote(overrides = {}) {
   return {
@@ -30,73 +23,6 @@ function matchedRemote(overrides = {}) {
     ...overrides,
   };
 }
-
-describe('remoteSongsToDisable', () => {
-  const localKeys = new Set([localKey('밤편지', '아이유')]);
-
-  it('does not hide a web-origin song missing from the local library', () => {
-    const webOnly = {
-      id: 'web-1',
-      title: '좋은 날',
-      artist: '아이유',
-      enabled: true,
-      origin: 'web',
-    };
-    expect(remoteSongsToDisable([webOnly], localKeys)).toEqual([]);
-  });
-
-  it('hides push songs and songs with no origin when they are not local', () => {
-    const pushSong = {
-      id: 'push-1',
-      title: '좋은 날',
-      artist: '아이유',
-      enabled: true,
-      origin: 'push',
-    };
-    const legacySong = {
-      id: 'legacy-1',
-      title: '팔레트',
-      artist: '아이유',
-      enabled: true,
-    };
-    const alreadyHidden = {
-      id: 'hidden-1',
-      title: '스물셋',
-      artist: '아이유',
-      enabled: false,
-      origin: 'push',
-    };
-    const kept = remoteSongsToDisable([pushSong, legacySong, alreadyHidden], localKeys);
-    expect(kept.map((song) => song.id)).toEqual(['push-1', 'legacy-1']);
-  });
-
-  it('hides a web-origin song the user deleted in the app', () => {
-    localStorage.removeItem('songbook_deleted_keys');
-    rememberSongbookDeletion({ title: '좋은 날', artist: '아이유' });
-    const deleted = forgetSongbookDeletions([]);
-    const webDeleted = {
-      id: 'web-deleted',
-      title: '좋은 날',
-      artist: '아이유',
-      enabled: true,
-      origin: 'web',
-    };
-    const webKept = {
-      id: 'web-kept',
-      title: '스물셋',
-      artist: '아이유',
-      enabled: true,
-      origin: 'web',
-    };
-    const hidden = remoteSongsToDisable([webDeleted, webKept], localKeys, deleted);
-    expect(hidden.map((song) => song.id)).toEqual(['web-deleted']);
-
-    rememberSongbookDeletion({ title: '밤편지', artist: '아이유' });
-    const stillLocal = forgetSongbookDeletions([{ title: '밤편지', artist: '아이유' }]);
-    expect(stillLocal.has(localKey('밤편지', '아이유'))).toBe(false);
-    expect(stillLocal.has(localKey('좋은 날', '아이유'))).toBe(true);
-  });
-});
 
 describe('buildSongbookMetaPatch originalUrl', () => {
   it('omits originalUrl when the local song has no YouTube URL to send', () => {
@@ -170,7 +96,7 @@ describe('formatSongbookSyncProgress', () => {
     const pushStart = formatSongbookSyncProgress({ phase: 'push', index: 0, total: 10 });
     const pushMid = formatSongbookSyncProgress({ phase: 'push', index: 5, total: 10 });
     const pushDone = formatSongbookSyncProgress({ phase: 'push', index: 10, total: 10 });
-    expect(pushStart).toMatchObject({ pct: 0, detail: '보내는 중 0/10', buttonLabel: '0%' });
+    expect(pushStart).toMatchObject({ pct: 0, detail: '동기화 중 0/10', buttonLabel: '0%' });
     expect(pushMid.pct).toBe(43);
     expect(pushDone.pct).toBe(85);
 

@@ -151,11 +151,12 @@ pub static DB: Lazy<Arc<Mutex<Connection>>> = Lazy::new(|| {
     // Ensure data is written to disk before returning from write operations
     conn.execute("PRAGMA synchronous = FULL", []).ok();
     init_db(&mut conn, &app_dir);
+    crate::songbook_sync::init(&mut conn).expect("Songbook migration failed");
     
     Arc::new(Mutex::new(conn))
 });
 
-fn init_db(conn: &mut Connection, app_dir: &PathBuf) {
+pub(crate) fn init_db(conn: &mut Connection, app_dir: &PathBuf) {
     // 1. Rename existing Category table to Genres if it exists
     let table_exists: bool = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='Category'",

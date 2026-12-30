@@ -241,10 +241,9 @@ export async function performDeleteSong(index) {
   const { deleteSongFromDb } = await import('../audio.js');
   try {
     const path = song.path;
-    state.songLibrary.splice(index, 1);
     await deleteSongFromDb(path);
-    const { rememberSongbookDeletion } = await import('../songbook-sync.js');
-    rememberSongbookDeletion(song);
+    const current = state.songLibrary.indexOf(song);
+    if (current >= 0) state.songLibrary.splice(current, 1);
     return true;
   } catch (err) {
     console.error("Deletion failed:", err);

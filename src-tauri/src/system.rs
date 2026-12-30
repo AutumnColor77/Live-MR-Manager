@@ -95,12 +95,14 @@ pub async fn import_backup(_app: AppHandle, paths: State<'_, crate::state::AppPa
         let backup_songs: Vec<SongMetadata> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
         
         let mut current_songs = library::get_songs_internal(paths.inner().clone()).await?;
-        let current_paths: std::collections::HashSet<String> = current_songs.iter().map(|s| s.path.clone()).collect();
+        let mut current_paths: std::collections::HashSet<String> = current_songs.iter().map(|s| s.path.clone()).collect();
         
+        let mut ids: std::collections::HashSet<String> = current_songs.iter().filter_map(|s| s.local_uuid.clone()).collect();
         for song in backup_songs {
-            if !current_paths.contains(&song.path) {
-                current_songs.push(song);
-            }
+            if current_paths.contains(&song.path) || song.local_uuid.as_ref().is_some_and(|id| ids.contains(id)) { continue; }
+            current_paths.insert(song.path.clone());
+            if let Some(id) = &song.local_uuid { ids.insert(id.clone()); }
+            current_songs.push(song);
         }
         
         library::save_library_internal(current_songs).await?;

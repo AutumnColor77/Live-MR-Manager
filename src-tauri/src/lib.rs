@@ -30,6 +30,7 @@ mod cache_settings;
 mod updater;
 mod songbook_auth;
 mod songbook_api;
+mod songbook_sync;
 mod env_config;
 pub use lmrm_logic::ipc_validate;
 
@@ -183,6 +184,7 @@ pub fn run() {
             songbook_auth::begin_songbook_oauth,
             songbook_auth::set_songbook_user,
             songbook_auth::clear_songbook_auth,
+            songbook_sync::songbook_links, songbook_sync::songbook_commit,
             songbook_api::songbook_http
         ])
 

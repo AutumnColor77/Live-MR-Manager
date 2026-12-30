@@ -12,6 +12,7 @@ import {
   getSongbookToken,
   SongbookAuthError,
 } from './songbook-requests-api.js';
+import { loadSongLinks } from './songbook-link-cache.js';
 import { findLibrarySong, playQueueItem, syncPlaybackQueueFromRequests } from './playback-queue.js';
 import { isPlaceholderAudioPath, resolvePlayableAudioPath } from './youtube-utils.js';
 
@@ -84,7 +85,7 @@ async function maybeAutoPlayFromRemote(status, requests, slug) {
   }
   if (requestId === lastAutoPlayRequestId) return;
 
-  const song = findLibrarySong(nowPlaying.title, nowPlaying.artist);
+  const song = findLibrarySong(nowPlaying.title, nowPlaying.artist, nowPlaying.songId);
   if (!song || !isPlayableLibrarySong(song)) {
     if (lastMissingPlayToastId !== requestId) {
       showNotification(
@@ -107,6 +108,7 @@ async function maybeAutoPlayFromRemote(status, requests, slug) {
     await playQueueItem(
       {
         requestId,
+        localUuid: song.localUuid,
         path: song.path,
         title: nowPlaying.title || song.title || '',
         artist: nowPlaying.artist || song.artist || '',
@@ -135,6 +137,7 @@ async function pollOnce() {
       fetchPublicStatus(slug),
       fetchAdminRequests(slug),
     ]);
+    await loadSongLinks();
     detectNewPending(requests);
     syncPlaybackQueueFromRequests(requests);
     await maybeAutoPlayFromRemote(status, requests, slug);

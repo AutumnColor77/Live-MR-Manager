@@ -417,6 +417,7 @@ fn song_from_row(row: &HashMap<String, String>) -> Result<SongMetadata, String> 
         .as_secs();
 
     let mut song = SongMetadata {
+        local_uuid: None, local_version: None,
         id: None,
         title,
         thumbnail: String::new(),

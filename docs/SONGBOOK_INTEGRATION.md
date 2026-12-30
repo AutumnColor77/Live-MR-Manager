@@ -31,32 +31,14 @@
 - 확인하면 `https://www.livemrsongbook.com/me`를 열고, 「브라우저에서 채널을 만든 뒤 다시 동기화해 주세요.」만 안내합니다.
 - 취소하면 토스트 없이 닫습니다. 재생 URL 조회(`lookupSongbookPlayableUrl`)는 브라우저를 열지 않습니다.
 
-## 동기화 (v0.7.10)
+## 동기화 v2
 
-헤더 **동기화** 또는 설정 → Songbook 동기화 → **동기화**. 먼저 앱 라이브러리를 웹에 반영하고, 이어서 웹에만 있는 곡을 앱으로 가져옵니다. 같은 곡은 앱 내용이 웹을 덮습니다. 보내기가 예외로 끝나면 가져오기는 하지 않습니다.
+헤더와 설정에서 같은 동기화 버튼을 사용한다. [곡 매칭과 변경 비교](../src/js/songbook-plan.js), [SQLite 연결 기록](../src-tauri/src/songbook_sync.rs)을 함께 확인한다. 새 앱은 관리자 목록에서 syncVersion 2와 channelId를 확인해야 쓰기를 시작한다.
 
-진행률은 토스트가 아니라 화면에서 갱신됩니다. 헤더 버튼은 전체 퍼센트와 아래쪽 막대, 설정 카드는 단계와 `n/전체`입니다. 목록 확인은 개수가 정해지기 전 막대, 보내기는 0–85%, 가져오기는 85–100%, 라이브러리 저장은 100%입니다.
-
-## Push (앱 → 웹)
-
-동기화의 앞 단계입니다.
-
-- 제목·아티스트 키로 매칭 후 POST/PATCH
-- 로컬에 없는 원격 곡은 `enabled=false` (공개 숨김). 웹에서 추가한 곡(`origin=web`)은 앱에서 지운 적이 없으면 숨기지 않고 가져온다. 앱에서 삭제한 곡은 origin과 관계없이 웹에서 숨기고 다시 가져오지 않는다. `origin`이 없으면 `push`로 본다.
-- 유튜브 `path`/`originalUrl`/`original_url`만 `originalUrl`로 전송 (`pickSongbookPushOriginalUrl` — **YouTube ID 있는 http(s)만**, 로컬 경로·비-유튜브 URL은 올리지 않음)
-- 신규 POST에 보낼 유튜브 URL이 없으면 `originalUrl: null`. 기존 곡 PATCH는 로컬에 보낼 URL이 없으면 `originalUrl`을 빼서 원격 링크(비유튜브 http(s) 포함)를 유지한다.
-- MR: 앱 `isMr`가 켜져 있으면 Push `tags`에 `"MR"`을 한 번만 붙인다. Pull은 원격 tags에 MR이 있을 때만 `isMr`를 켠다. 태그가 없다고 끄지는 않는다.
-- **성능 (2026-09)**: 곡당 순차 + throttle 제거, 최대 5건 병렬. 썸네일 JPEG 변환은 업로드 직전 1회(세션 캐시).
-
-## Pull (웹 → 앱)
-
-동기화의 뒷 단계입니다. 보내기가 끝난 뒤에 실행됩니다.
-
-1. `GET /api/c/:slug/admin/songs` (enabled만)
-2. 제목·아티스트로 로컬 매칭
-3. 매칭됨 → 메타 갱신 (path/MR/볼륨 유지). 플레이스홀더에 URL이 생기면 youtube로 승격
-4. 없음 + `originalUrl`(또는 `original_url`, `youtube_url`, `karaoke_url` 등 http URL 필드) → youtube 곡 추가
-5. 없음 + URL 없음 → `path=songbook:song:{id}`, `source=songbook` 플레이스홀더
+- 로컬 UUID와 웹 곡 ID의 연결은 채널별로 관리한다. 자동 매칭이 불확실하면 곡별 확인으로 넘긴다.
+- 마지막 성공 시점과 비교해 양쪽의 독립적 수정을 합친다. 같은 필드의 충돌은 사용자 선택 전까지 보류한다. 로컬 경로와 재생 설정은 웹에 전송하지 않는다.
+- 앱에서 명시적으로 삭제한 연결만 숨긴다. 원격에만 있는 활성 곡은 가져온다. 원격 영구 삭제는 앱에서 호출하지 않는다.
+- 웹 관리자 목록은 비공개 곡도 포함한다. PUT /api/c/:slug/admin/songs/sync 응답 results의 순서와 각 status를 확인한다. 409는 다시 비교해야 하며 단순 재시도로 덮어쓰지 않는다.
 
 ## 재생 가능 URL 해석 (2026-09)
 
@@ -79,6 +61,4 @@
 - `songs.original_url` — 마이그레이션 `0018_song_original_url.sql`
 - 배포: `npm run db:migrate:remote` 후 `npm run deploy`
 
-## (예정) Bulk upsert API
-
-100곡+ Push 시 HTTP 왕복을 줄이기 위한 서버 bulk API는 Songbook 레포 작업 후 앱에서 우선 사용·fallback 예정.
+- v2는 웹 저장소의 0022_song_sync.sql 적용 후 서버와 웹 관리 화면을 먼저 배포한다. 구형 앱의 제목 기반 요청에는 v2 보호가 적용되지 않는다.

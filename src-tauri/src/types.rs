@@ -72,6 +72,8 @@ pub struct Category {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SongMetadata {
+    pub local_uuid: Option<String>,
+    pub local_version: Option<i64>,
     pub id: Option<i64>,
     pub title: String,
     pub thumbnail: String,

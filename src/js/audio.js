@@ -92,7 +92,9 @@ export async function checkAiModelStatus() {
 
 export async function deleteSongFromDb(path) {
   try {
-    await invoke("delete_song", { path });
+    const { getSongbookChannels, pickOwnChannel } = await import('./companion-links.js');
+    const channelId = pickOwnChannel(getSongbookChannels())?.id || null;
+    await invoke("delete_song", { path, channelId });
   } catch (err) {
     console.error("Failed to delete song from DB:", err);
     throw err;

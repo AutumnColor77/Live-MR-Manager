@@ -212,19 +212,16 @@ async function ensurePlayableSongPath(song) {
   if (playable === prev) return playable;
   if (!/^https?:\/\//i.test(playable)) return playable;
 
-  const oldPath = prev;
+  const previous = { ...song };
   song.path = playable;
   song.source = "youtube";
   song.originalUrl = pickHttpMediaUrl(song.originalUrl, song.original_url, playable);
   song.original_url = song.originalUrl;
   try {
-    const { deleteSongFromDb, saveLibrary } = await import("./audio.js");
-    if (oldPath && oldPath !== playable) {
-      await deleteSongFromDb(oldPath);
-    }
-    await saveLibrary(state.songLibrary);
+    await saveLibrary([song]);
   } catch (err) {
-    console.warn("[Player] path repair save failed:", err);
+    Object.assign(song, previous);
+    throw err;
   }
   return playable;
 }

@@ -99,6 +99,7 @@ pub async fn get_audio_metadata(path: String) -> Result<SongMetadata, String> {
         let final_title = title_id3.unwrap_or(file_name);
 
         SongMetadata {
+            local_uuid: None, local_version: None,
             id: None, title: final_title, thumbnail: "".into(), duration: duration_str,
             source: "local".into(), path: path.clone(), pitch: Some(0.0), tempo: Some(1.0), volume: Some(100.0),
             artist: artist_id3, tags: None, genre: Some(genre), categories: None, play_count: Some(0),
@@ -130,7 +131,7 @@ pub async fn get_songs_internal(paths: crate::state::AppPaths) -> Result<Vec<Son
          (SELECT GROUP_CONCAT(name) FROM Categories JOIN Track_Category_Map ON Categories.id = Track_Category_Map.category_id WHERE Track_Category_Map.track_id = t.id) as categories,
          t.original_title, t.translated_title, t.curation_category,
          t.song_key, t.bpm, t.difficulty, t.proficiency, t.donation_amount,
-         t.karaoke_url, t.cover_url, t.original_url, t.lyrics_link
+         t.karaoke_url, t.cover_url, t.original_url, t.lyrics_link, t.local_uuid, t.local_version
          FROM Tracks t LEFT JOIN Genres g ON t.genre_id = g.id"
     ).map_err(to_sqlite_err)?;
     
@@ -160,6 +161,7 @@ pub async fn get_songs_internal(paths: crate::state::AppPaths) -> Result<Vec<Son
         let has_lyrics = lyric_sync_status != "none";
 
         Ok(SongMetadata {
+            local_uuid: row.get(28)?, local_version: row.get(29)?,
             id: row.get(0).ok(), path: row.get(1)?, title: row.get(2)?, thumbnail: row.get::<_, String>(3).unwrap_or_default(),
             duration: row.get::<_, String>(4).unwrap_or_default(), source: row.get::<_, String>(5).unwrap_or_default(),
             pitch: row.get(6).ok(), tempo: row.get(7).ok(), volume: row.get(8).ok(), artist: row.get(9).ok(),
@@ -300,22 +302,38 @@ pub async fn map_track_to_categories(track_id: i64, category_ids: Vec<i64>) -> R
 }
 
 #[tauri::command]
-pub async fn delete_song(path: String) -> Result<(), String> {
-    let db = DB.lock();
-    db.execute("DELETE FROM Tracks WHERE path = ?", params![path]).map_err(|e| {
-        let _ = crate::audio_player::sys_log(&format!("[Command] [Error] delete_song failed: {}", e));
-        to_sqlite_err(e)
-    })?;
-    Ok(())
+pub async fn delete_song(path: String, channel_id: Option<String>) -> Result<(), String> {
+    let mut db = DB.lock();
+    let tx = db.transaction().map_err(to_sqlite_err)?;
+    if let Some(channel) = channel_id {
+        tx.execute("INSERT OR IGNORE INTO SongbookDeletions(channel_id,local_uuid)
+            SELECT channel_id,local_uuid FROM SongbookSyncMap WHERE channel_id=? AND sync_status!='detached'
+            AND local_uuid=(SELECT local_uuid FROM Tracks WHERE path=?)", params![channel,path]).map_err(to_sqlite_err)?;
+    }
+    tx.execute("DELETE FROM Tracks WHERE path = ?", params![path]).map_err(to_sqlite_err)?;
+    tx.commit().map_err(to_sqlite_err)
 }
 
 pub async fn save_library_internal(songs: Vec<SongMetadata>) -> Result<(), String> {
     let mut db = DB.lock();
     let tx = db.transaction().map_err(to_sqlite_err)?;
     
+    write_songs(&tx, songs)?;
+    tx.commit().map_err(to_sqlite_err)
+}
+
+pub(crate) fn write_songs(tx: &rusqlite::Transaction<'_>, songs: Vec<SongMetadata>) -> Result<(),String> {
     for song in songs {
+        let uuid = match song.local_uuid.as_deref() {
+            Some(id) if id.len()==36 && id.bytes().all(|b|b.is_ascii_hexdigit() || b==b'-') => {
+                tx.execute("UPDATE Tracks SET path=? WHERE local_uuid=? AND path<>?",params![song.path,id,song.path]).map_err(to_sqlite_err)?;
+                id.to_string()
+            }
+            Some(_) => return Err("Invalid song UUID".into()),
+            None => crate::songbook_sync::uuid()?,
+        };
         let genre_id: Option<i64> = if let Some(g) = &song.genre {
-            tx.execute("INSERT OR IGNORE INTO Genres (name) VALUES (?)", params![g]).ok();
+            tx.execute("INSERT OR IGNORE INTO Genres (name) VALUES (?)", params![g]).map_err(to_sqlite_err)?;
             tx.query_row("SELECT id FROM Genres WHERE name = ?", params![g], |row| row.get(0)).ok()
         } else { None };
 
@@ -328,48 +346,71 @@ pub async fn save_library_internal(songs: Vec<SongMetadata>) -> Result<(), Strin
             None => song.curation_category.clone(),
         };
 
-        tx.execute(
-            "INSERT OR REPLACE INTO Tracks (
+        let changed = tx.execute(
+            "INSERT INTO Tracks (local_uuid,
                 path, title, thumbnail, duration, source, pitch, tempo, volume, artist, play_count, date_added, is_mr, genre_id,
                 original_title, translated_title, curation_category,
                 song_key, bpm, difficulty, proficiency, donation_amount,
                 karaoke_url, cover_url, original_url, lyrics_link
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET
+             title=excluded.title,
+             thumbnail=excluded.thumbnail,
+             duration=excluded.duration,
+             source=excluded.source,
+             pitch=excluded.pitch,
+             tempo=excluded.tempo,
+             volume=excluded.volume,
+             artist=excluded.artist,
+             play_count=excluded.play_count,
+             date_added=excluded.date_added,
+             is_mr=excluded.is_mr,
+             genre_id=excluded.genre_id,
+             original_title=excluded.original_title,
+             translated_title=excluded.translated_title,
+             curation_category=excluded.curation_category,
+             song_key=excluded.song_key,
+             bpm=excluded.bpm,
+             difficulty=excluded.difficulty,
+             proficiency=excluded.proficiency,
+             donation_amount=excluded.donation_amount,
+             karaoke_url=excluded.karaoke_url,
+             cover_url=excluded.cover_url,
+             original_url=excluded.original_url,
+             lyrics_link=excluded.lyrics_link, local_version=Tracks.local_version+1
+             WHERE ? IS NULL OR Tracks.local_uuid=excluded.local_uuid",
+            params![uuid,
                 song.path, song.title, song.thumbnail, song.duration, song.source,
                 song.pitch.unwrap_or(0.0), song.tempo.unwrap_or(1.0), song.volume.unwrap_or(100.0),
                 song.artist, song.play_count.unwrap_or(0), song.date_added,
                 if song.is_mr.unwrap_or(false) { 1 } else { 0 },
                 genre_id, song.original_title, song.translated_title, curation_category,
                 song.song_key, song.bpm, song.difficulty, song.proficiency, song.donation_amount,
-                song.karaoke_url, song.cover_url, song.original_url, song.lyrics_link
+                song.karaoke_url, song.cover_url, song.original_url, song.lyrics_link, song.local_uuid
             ]
         )
         .map_err(|e| format!("Tracks 저장 실패 ({}): {}", song.path, e))?;
 
-        let track_id: Option<i64> = tx.query_row("SELECT id FROM Tracks WHERE path = ?", params![song.path], |row| row.get(0)).ok();
+        if changed != 1 { return Err("곡 경로가 중복됩니다.".into()); }
+        let track_id: Option<i64> = tx.query_row("SELECT id FROM Tracks WHERE path = ?", params![song.path], |row| row.get(0)).map_err(to_sqlite_err)?;
         if let Some(tid) = track_id {
             if let Some(tags) = &song.tags {
-                tx.execute("DELETE FROM Track_Tag_Map WHERE track_id = ?", params![tid]).ok();
+                tx.execute("DELETE FROM Track_Tag_Map WHERE track_id = ?", params![tid]).map_err(to_sqlite_err)?;
                 for t in tags {
-                    tx.execute("INSERT OR IGNORE INTO Tags (name) VALUES (?)", params![t]).ok();
-                    if let Ok(tgid) = tx.query_row("SELECT id FROM Tags WHERE name = ?", params![t], |row| row.get::<_, i64>(0)) {
-                        tx.execute("INSERT OR IGNORE INTO Track_Tag_Map (track_id, tag_id) VALUES (?, ?)", params![tid, tgid]).ok();
-                    }
+                    tx.execute("INSERT OR IGNORE INTO Tags (name) VALUES (?)", params![t]).map_err(to_sqlite_err)?;
+                    let tgid = tx.query_row("SELECT id FROM Tags WHERE name = ?", params![t], |row| row.get::<_, i64>(0)).map_err(to_sqlite_err)?;
+                    tx.execute("INSERT OR IGNORE INTO Track_Tag_Map (track_id, tag_id) VALUES (?, ?)", params![tid, tgid]).map_err(to_sqlite_err)?;
                 }
             }
             if let Some(cats) = &song.categories {
-                tx.execute("DELETE FROM Track_Category_Map WHERE track_id = ?", params![tid]).ok();
+                tx.execute("DELETE FROM Track_Category_Map WHERE track_id = ?", params![tid]).map_err(to_sqlite_err)?;
                 for c in cats {
-                    tx.execute("INSERT OR IGNORE INTO Categories (name) VALUES (?)", params![c]).ok();
-                    if let Ok(cid) = tx.query_row("SELECT id FROM Categories WHERE name = ?", params![c], |row| row.get::<_, i64>(0)) {
-                        tx.execute("INSERT OR IGNORE INTO Track_Category_Map (track_id, category_id) VALUES (?, ?)", params![tid, cid]).ok();
-                    }
+                    tx.execute("INSERT OR IGNORE INTO Categories (name) VALUES (?)", params![c]).map_err(to_sqlite_err)?;
+                    let cid = tx.query_row("SELECT id FROM Categories WHERE name = ?", params![c], |row| row.get::<_, i64>(0)).map_err(to_sqlite_err)?;
+                    tx.execute("INSERT OR IGNORE INTO Track_Category_Map (track_id, category_id) VALUES (?, ?)", params![tid, cid]).map_err(to_sqlite_err)?;
                 }
             }
         }
     }
-    tx.commit().map_err(to_sqlite_err)?;
     Ok(())
 }
 
