@@ -21,12 +21,7 @@ pub const MODELS: &[(&str, &str, &str, &str)] = &[
 ];
 
 // --- App Config (persisted outside the DB so it's readable before DB init) ---
-// Config that must be known at startup, before `DB` (lazy, itself depends on
-// `APP_PATHS`) is available: the MR-separated cache location (may point at a
-// user-chosen disk/network folder) and whether the OBS overlay server binds
-// to LAN interfaces. Both take effect on next launch only — see the
-// "restart required" messaging in Settings — so a small JSON file is enough;
-// no need to plumb this through the SQLite schema.
+// Cache paths and overlay binding apply on startup. Audio output also changes live.
 const APP_CONFIG_FILE: &str = "app_config.json";
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -41,21 +36,32 @@ pub struct AppConfig {
     /// exposure is opt-in.
     #[serde(default)]
     pub overlay_allow_lan: bool,
+    /// None follows Windows. A pinned endpoint must never fall back by name.
+    #[serde(default)]
+    pub audio_output: Option<crate::audio_output::Selection>,
 }
 
 impl AppConfig {
     pub fn load(root: &std::path::Path) -> Self {
-        let path = root.join(APP_CONFIG_FILE);
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        Self::read(root).unwrap_or_default()
     }
 
-    pub fn save(root: &std::path::Path, cfg: &AppConfig) -> std::io::Result<()> {
-        let path = root.join(APP_CONFIG_FILE);
-        let json = serde_json::to_string_pretty(cfg).unwrap_or_else(|_| "{}".to_string());
-        fs::write(path, json)
+    pub fn read(root: &std::path::Path) -> std::io::Result<Self> {
+        match fs::read(root.join(APP_CONFIG_FILE)) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn update(root: &std::path::Path, change: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        static WRITER: Mutex<()> = Mutex::new(());
+        let _guard = WRITER.lock();
+        let mut cfg = Self::read(root)?;
+        change(&mut cfg);
+        let temp = root.join("app_config.json.tmp");
+        fs::write(&temp, serde_json::to_vec_pretty(&cfg)?)?;
+        fs::rename(temp, root.join(APP_CONFIG_FILE))
     }
 }
 

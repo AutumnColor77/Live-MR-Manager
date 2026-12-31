@@ -418,20 +418,3 @@ body {
 #songbook-sync-report { margin-top: 10px; color: var(--text-muted); font-size: 13px; }
 #songbook-sync-report summary { cursor: pointer; color: var(--text-main); }
 #songbook-sync-report > div { overflow: auto; max-height: 180px; margin-top: 8px; white-space: pre-line; overflow-wrap: anywhere; }
-
-dialog.songbook-report {
-  margin: auto;
-  width: min(520px, 92vw);
-  max-height: 80vh;
-  color: var(--text-main);
-  background: var(--bg-color);
-  padding: 24px;
-  border: 1px solid var(--surface-3);
-  border-radius: 16px;
-  overflow: auto;
-  overflow-wrap: anywhere;
-}
-dialog.songbook-report::backdrop { background: rgba(0, 0, 0, .55); }
-.songbook-report p { margin: 10px 0; color: var(--text-muted); }
-.songbook-report-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 20px; }
-.songbook-report-actions button { border-radius: 8px; padding: 8px 12px; cursor: pointer; }

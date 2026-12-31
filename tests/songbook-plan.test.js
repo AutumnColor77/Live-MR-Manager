@@ -8,6 +8,37 @@ const link = {localUuid:'local1',remoteSongId:'web1',remoteRevision:1,syncStatus
 const kinds = (...args) => planSync(...args).map(t => t.kind);
 
 describe('sync decisions', () => {
+  const replacement = {...local,localUuid:'new'};
+  const base = {local:{title:'A',artist:'B',bpm:90},remote:{title:'A',artist:'B',bpm:90}};
+  const previous = {...link,baseSnapshot:JSON.stringify(base)};
+  it('recovers the baseline without treating the old UUID as an established link', () => {
+    const [task] = planSync([replacement],[web],[previous]);
+    expect(task).toMatchObject({kind:'merge',restored:false,recoveryBase:base});
+    expect(task.link).toBeUndefined();
+    const [again] = planSync([replacement],[web],[{...previous,localUuid:'new'}]);
+    expect(again.link.localUuid).toBe('new');
+    expect(again.recoveryBase).toBeUndefined();
+  });
+  it('recognizes a web rename and still defers simultaneous edits after UUID loss', () => {
+    const [task] = planSync([replacement],[{...web,title:'C',revision:2}],[previous]);
+    expect(task.kind).toBe('merge');
+    expect(compareFields({...base.local,bpm:95},{...base.remote,title:'C'},task.recoveryBase))
+      .toEqual({push:{bpm:95},pull:{title:'C'},conflicts:[]});
+    expect(compareFields({bpm:95},{bpm:105},task.recoveryBase).conflicts).toEqual(['bpm']);
+  });
+  it('never recovers hidden, deleted, malformed or ambiguous links automatically', () => {
+    for (const l of [{...previous,deleted:true},{...previous,syncStatus:'hidden'},
+      {...previous,baseSnapshot:'{'},link]) {
+      expect(planSync([replacement],[web],[l])[0].restored).toBe(true);
+    }
+    expect(planSync([replacement],[{...web,enabled:false}],[previous])[0].restored).toBe(true);
+    expect(kinds([replacement,{...local,localUuid:'other',path:'b'}],[web],[previous]))
+      .toEqual(['ambiguous','ambiguous']);
+    expect(kinds([replacement],[web,{...web,id:'other'}],[previous])).toEqual(['ambiguous']);
+    const videoBase = {...base,local:{...base.local,originalUrl:'https://youtu.be/abc123xyz01'}};
+    expect(kinds([{...replacement,path:'https://youtu.be/abc123xyz02'}],[web],
+      [{...previous,baseSnapshot:JSON.stringify(videoBase)}])).toEqual(['ambiguous']);
+  });
   it('imports on an empty PC regardless of origin and never disables missing rows', () => {
     expect(kinds([], [web,{...web,id:'web2',origin:'push'}], [])).toEqual(['import','import']);
     expect(kinds([], [web], [link])).toEqual([]);

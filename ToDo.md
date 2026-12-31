@@ -41,7 +41,7 @@
 - [X] **AI 분리 취소 안정화 (v0.4.8)**: 경로 정규화 기반 취소 키 통일 및 분리 스레드/진행률 루프 cancel flag 연동 완료
 - [X] **MR 배지·캐시 경로 통일 (v0.4.10)**: `cache_key_variants` 기반 MR 파일 탐색으로 라이브러리 로드/F5 후 MR 배지 유지, 카드에서 `check_mr_separated` 재확인
 - [X] **KEY/BPM 분석 MR 경로 수정 (v0.4.10)**: MR `inst.wav` 탐색을 재생·`check_mr_separated`와 동일한 URL 변형 키로 통일
-- [ ] **오디오 출력 장치 설정 (Audio Device Selection)**: 다중 사운드 카드 및 가상 오디오 채널 환경을 위한 출력 장치 선택/전환 기능
+- [X] **오디오 출력 장치 설정 (Audio Device Selection)**: MR·BGM 공통 장치 선택, 재생 중 전환, 지정 장치 분리 시 일시정지
 - [X] **정밀 가사 동기화 도구 (Manual Sync Tool)**: 탭-투-싱크(Tap-to-Sync) 기반의 네이티브 Lyric Sync 시스템 구축 완료
 - [X] **Lyric Sync 오디오 엔진 안정화**: 60fps 동기화 루프 및 탐색/재생 상태 불일치 문제 완전 해결
 - [X] **웨이브폼 시각화**: Lyric Sync 시 오디오 파형(Waveform) 렌더링 및 클릭 기반 정밀 탐색 기능 구현
@@ -123,6 +123,7 @@
 - [X] **홍보 데모 화면 (v0.7.9)**: `#promo` 신청목록 예시, 유튜브는 Dynamite 실제 검색
 - [X] **앱 버전 v0.7.9**: 위 변경과 릴리즈 노트·매뉴얼·Discord 공지 반영
 - [X] **Companion·Discord (v0.7.10)**: 안내 사이트를 App-Companion / autumntools.vercel.app 으로 분리. Discord 서버 안내를 Autumn Tools로
+- [X] **앱 버전 v0.8.0 준비** — 오디오 출력 장치 선택, BGM 하단 제어·화면 개편, 노래책 동기화 v2, 신청목록 재생 안정화, 공통 UI 및 문서 정리
 - [X] **앱 버전 v0.7.12**: 방송 BGM·오버레이 배경 없애기, 릴리즈 노트·매뉴얼·Discord 공지 반영
 - [X] **앱 버전 v0.7.10**: Songbook 동기화 통합·진행률과 릴리즈 노트·매뉴얼·Discord 공지 반영
 - [X] **앱 버전 v0.7.7**: 데스크톱 보안 강화, Songbook/오버레이/라이브러리 UX, 릴리즈 노트·Discord 공지 반영
@@ -141,7 +142,7 @@ v0.6.0에서 앱·Companion 멜로밍 OAuth·노래책 동기화를 **제거**�
 - [X] **멜로밍 연동 제거 (v0.6.0)**: Rust meloming 모듈·deep-link·설정 UI·헤더 로그인 삭제
 - [X] **멜로밍 전용 곡 정리**: 라이브러리 로드 시 source=meloming / meloming:song: path 일괄 삭제 + 토스트
 - [X] **Companion OAuth 제거**: /login·/account·/api/oauth/*·약관·FAQ 멜로밍 절 삭제
-- [ ] **(수동) Vercel/GitHub MELOMING_* secret 삭제**, 멜로밍 개발자 센터 Redirect URI 정리
+- [X] **(수동) Vercel/GitHub MELOMING_* secret 삭제**, 멜로밍 개발자 센터 Redirect URI 정리
 
 ## 📖 8. Live MR Songbook 연동 (v0.7.0)
 

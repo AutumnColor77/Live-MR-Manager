@@ -44,7 +44,9 @@ export function planSync(local, remote, links, legacy = new Set()) {
   const reserved = new Set(links.map(l => l.remoteSongId));
   const byRequest = new Map(remote.filter(s => s.requestId).map(s => [s.requestId, s]));
   const tasks = [];
-  const orphan = new Map();
+  const orphan = new Set();
+  const recoveryBases = new Map();
+  const previousNames = new Map();
   const paths = new Set(local.map(s => s.path));
   const free = local.filter(s => !linked.has(s.localUuid));
   const newNames = indexBy(free, key);
@@ -55,8 +57,23 @@ export function planSync(local, remote, links, legacy = new Set()) {
     if (web) reserved.add(web.id);
     if (link.syncStatus === 'detached') continue;
     if (!song) {
+      // A library rewrite can replace UUIDs without a deletion. Match against
+      // the last local value too, since the web title may have changed since.
+      if (web && !link.deleted && link.syncStatus === 'ok' && link.baseSnapshot) {
+        let base;
+        try { base = JSON.parse(link.baseSnapshot); } catch { /* require confirmation */ }
+        if (base?.local?.title && base.remote && newNames.has(key(base.local))) {
+          const name = key(base.local);
+          if (!previousNames.has(name)) previousNames.set(name, []);
+          previousNames.get(name).push(web);
+          recoveryBases.set(web.id, base);
+          orphan.add(web.id);
+          reserved.delete(web.id);
+          continue;
+        }
+      }
       if (web && (newNames.has(key(web)) || newVideos.has(video(web)))) {
-        orphan.set(web.id, link);
+        orphan.add(web.id);
         reserved.delete(web.id);
         continue;
       }
@@ -74,7 +91,9 @@ export function planSync(local, remote, links, legacy = new Set()) {
   for (const song of free) {
     const id = /^songbook:song:(.+)$/.exec(song.path)?.[1];
     const exact = byId.get(id) || byRequest.get(song.localUuid);
-    const candidates = exact ? [exact] : videos.get(video(song)) || names.get(key(song)) || [];
+    const previous = previousNames.get(key(song));
+    const matches = videos.get(video(song)) || names.get(key(song)) || [];
+    const candidates = exact ? [exact] : previous ? [...new Set([...matches, ...previous])] : matches;
     const web = candidates[0];
     const ambiguous = (id && !exact) || candidates.length > 1 || (web && (reserved.has(web.id)
       || (!exact && video(song) && video(web) && video(song) !== video(web))));
@@ -86,6 +105,20 @@ export function planSync(local, remote, links, legacy = new Set()) {
       if (previous) previous.kind = task.kind = 'ambiguous';
       claims.set(candidate.id, task);
     }
+  }
+  // Only reuse the comparison baseline after checking all competing claims.
+  // Keep it separate from a live link until the new UUID commits successfully.
+  for (const task of tasks) {
+    if (task.kind !== 'merge' || task.link || !task.web.enabled) continue;
+    const prior = previousNames.get(key(task.song));
+    if (prior?.length !== 1 || prior[0] !== task.web || newNames.get(key(task.song)).length !== 1) continue;
+    const base = recoveryBases.get(task.web.id);
+    if (video(base.local) && video(task.song) && video(base.local) !== video(task.song)) {
+      task.kind = 'ambiguous';
+      continue;
+    }
+    task.recoveryBase = base;
+    task.restored = false;
   }
   for (const web of remote) {
     if (!web.enabled || reserved.has(web.id) || claims.has(web.id)) continue;

@@ -304,7 +304,7 @@ export class ForcedAlignmentViewer {
                 this.drawWaveform();
                 showNotification('싱크 데이터가 초기화되었습니다.', 'info');
                 this.markDirtyAndScheduleSave();
-            });
+            }, { danger: true, confirmLabel: "초기화" });
         };
 
         const lyricsInput = get('lyrics-input');

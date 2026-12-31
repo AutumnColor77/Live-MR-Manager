@@ -7,6 +7,12 @@
  */
 
 const isTauri = typeof window !== "undefined" && !!window.__TAURI__;
+const mockOutputs = [
+  { id: 'speakers', name: '스피커 (모의 장치)', sampleRate: 48000, channels: 2, isDefault: true },
+  { id: 'virtual', name: '가상 오디오 (모의 장치)', sampleRate: 44100, channels: 2, isDefault: false },
+];
+let mockOutput = null;
+const mockBgm = { playing: false, hasTrack: false, url: null, positionMs: 0, volume: 40 };
 
 if (!isTauri) {
   if (typeof window !== "undefined") {
@@ -36,6 +42,39 @@ export async function invoke(command, args = {}) {
 
   // Provide mock responses for common initialization calls
   switch (command) {
+    case "youtube_metadata_fetcher":
+      return { path: args.url, title: args.url, artist: '' };
+    case "bgm_play":
+      Object.assign(mockBgm, { url: args.url, playing: true, hasTrack: true,
+        volume: args.volume, positionMs: args.startPositionMs || 0 });
+      return { ...mockBgm };
+    case "bgm_pause":
+    case "bgm_fade_pause":
+    case "bgm_resume":
+    case "bgm_fade_resume":
+      mockBgm.playing = mockBgm.hasTrack && command.endsWith('resume');
+      return { ...mockBgm };
+    case "bgm_stop":
+      Object.assign(mockBgm, { url: null, playing: false, hasTrack: false, positionMs: 0 });
+      return { ...mockBgm };
+    case "bgm_set_volume":
+      mockBgm.volume = args.volume;
+      return { ...mockBgm };
+    case "bgm_get_state":
+      return { ...mockBgm };
+    case "list_audio_output_devices":
+      return mockOutputs;
+    case "set_audio_output_device":
+      if (args.deviceId != null && !mockOutputs.some(d => d.id === args.deviceId)) {
+        throw new Error('선택한 출력 장치를 찾을 수 없습니다.');
+      }
+      mockOutput = args.deviceId;
+      // fall through
+    case "get_audio_output_state":
+      return {
+        selected: mockOutputs.find(d => d.id === mockOutput) ?? null,
+        active: mockOutputs.find(d => d.id === mockOutput) ?? mockOutputs[0],
+      };
     case "songbook_links":
     case "get_songs":
     case "load_library":

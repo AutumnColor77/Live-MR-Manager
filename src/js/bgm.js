@@ -2,6 +2,7 @@
  * Broadcast BGM — playlist page + duck/resume against main playback.
  */
 import { invoke, listen } from './tauri-bridge.js';
+import { state as main } from './state.js';
 import { getYoutubeMetadata } from './audio.js';
 import { showNotification } from './utils.js';
 
@@ -14,20 +15,25 @@ const defaultSettings = () => ({
   loop: true,
   resumeOnPause: false,
   currentUrl: null,
+  lastUrl: null,
+  pausedByUser: false,
   positionMs: 0,
 });
 
-/** @type {{ enabled: boolean, volume: number, loop: boolean, resumeOnPause: boolean, currentUrl: string|null, positionMs: number }} */
+/** @type {ReturnType<typeof defaultSettings>} */
 let settings = defaultSettings();
 /** @type {Array<{ url: string, title: string, artist: string, thumbnail: string }>} */
 let playlist = [];
 /** BGM was paused because the main track is active (or held through pause). */
 let bgmHeld = false;
 let autoBusy = false;
+let playing = false;
+let pending = false;
+let outputAvailable = true;
+let outputInterrupted = false;
 let initialized = false;
 let statusListening = false;
 let positionPersistTimer = null;
-let resumeOnLaunchDone = false;
 /** @type {import('sortablejs').default | null} */
 let bgmSortable = null;
 let advancingPlaylist = false;
@@ -41,11 +47,81 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function lockedByMain() {
+  return settings.enabled && main.isPlaying;
+}
+
+function dockStatus() {
+  if (!outputAvailable) return ['blocked', '출력 없음', '출력 없음'];
+  if (pending) return ['loading', '준비 중', '준비'];
+  if (!playlist.length && !settings.currentUrl) return ['empty', '목록 없음', '없음'];
+  if (lockedByMain()) return ['held', 'MR 재생 중', 'MR 중'];
+  if (settings.pausedByUser || outputInterrupted) return ['paused', '일시정지', '일시정지'];
+  if (bgmHeld || autoBusy) return ['held', '자동 대기', '대기'];
+  if (playing) return ['playing', '재생 중', '재생'];
+  return ['stopped', '정지', '정지'];
+}
+
+function renderNowPlaying(item, mode, label) {
+  const page = document.querySelector('.bgm-page');
+  if (!page) return;
+  page.dataset.mode = mode;
+  document.getElementById('bgm-page-status').textContent = label;
+  const title = document.getElementById('bgm-now-title');
+  title.textContent = item?.title || settings.currentUrl || '재생 중인 BGM 없음';
+  title.title = title.textContent;
+  document.getElementById('bgm-now-artist').textContent = item?.artist || '';
+  const thumb = document.getElementById('bgm-now-thumb');
+  if (!item?.thumbnail) {
+    thumb.hidden = true;
+    thumb.removeAttribute('src');
+  } else if (thumb.getAttribute('src') !== item.thumbnail) {
+    thumb.onerror = () => { thumb.hidden = true; };
+    thumb.hidden = false;
+    thumb.src = item.thumbnail;
+  }
+}
+
+function renderDock() {
+  const dock = document.getElementById('bgm-dock');
+  if (!dock) return;
+  const [mode, label, short] = dockStatus();
+  dock.dataset.mode = mode;
+  const status = document.getElementById('bgm-dock-status');
+  const item = playlist.find(i => i.url === settings.currentUrl);
+  const title = item?.title || '';
+  renderNowPlaying(item, mode, label);
+  status.textContent = window.innerWidth < 1200 ? short : label;
+  status.title = title ? label + ' · ' + title : label;
+  document.getElementById('bgm-dock-link').title = title || 'BGM 관리 화면 열기';
+  const canPlay = outputAvailable && !pending && !lockedByMain() && !autoBusy;
+  for (const id of ['bgm-dock-play', 'bgm-page-play']) {
+    const play = document.getElementById(id);
+    play.disabled = !canPlay || mode === 'empty';
+    play.classList.toggle('is-playing', mode === 'playing');
+    play.title = play.disabled ? label : mode === 'playing' ? 'BGM 일시정지' : 'BGM 재생';
+    play.setAttribute('aria-label', play.title);
+  }
+  for (const id of ['bgm-dock-stop', 'bgm-stop-btn']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = pending || !settings.currentUrl;
+  }
+  document.querySelectorAll('#bgm-playlist .bgm-play-btn').forEach(btn => { btn.disabled = !canPlay; });
+  document.querySelectorAll('#bgm-playlist .bgm-remove-btn').forEach(btn => { btn.disabled = pending; });
+  document.getElementById('bgm-dock-volume').value = String(settings.volume);
+  document.getElementById('bgm-dock-value').textContent = String(settings.volume);
+}
+
 async function persistPlaybackPosition() {
   if (!settings.currentUrl) return;
+  const epoch = handoffEpoch;
   try {
     const state = await invoke('bgm_get_state');
-    if (!state?.hasTrack) return;
+    if (epoch !== handoffEpoch || !state?.hasTrack || state.url !== settings.currentUrl || pending) return;
+    if (playing !== state.playing) {
+      playing = state.playing;
+      renderDock();
+    }
     const ms = Math.max(0, Math.floor(Number(state.positionMs) || 0));
     if (ms === settings.positionMs) return;
     settings.positionMs = ms;
@@ -111,6 +187,7 @@ function syncPageControls() {
   if (volume) volume.value = String(settings.volume ?? 40);
   if (volumeVal) volumeVal.textContent = `${settings.volume ?? 40}`;
   if (resume) resume.checked = !!settings.resumeOnPause;
+  renderDock();
 }
 
 function destroyBgmSortable() {
@@ -160,10 +237,12 @@ function bindBgmSortable(list) {
 function renderPlaylist() {
   const list = document.getElementById('bgm-playlist');
   const empty = document.getElementById('bgm-empty');
-  if (!list) return;
+  if (!list) return renderDock();
+  document.getElementById('bgm-count').textContent = playlist.length + '곡';
   destroyBgmSortable();
   list.innerHTML = '';
   if (!playlist.length) {
+    renderDock();
     if (empty) empty.hidden = false;
     return;
   }
@@ -176,17 +255,26 @@ function renderPlaylist() {
     if (settings.currentUrl === item.url) row.classList.add('is-current');
     row.innerHTML = `
       <span class="bgm-drag-handle" title="드래그하여 순서 변경" aria-hidden="true">⋮⋮</span>
-      <div class="bgm-thumb">${item.thumbnail ? `<img src="${escapeAttr(item.thumbnail)}" alt="">` : '<div class="bgm-thumb-fallback"></div>'}</div>
+      <div class="bgm-thumb">
+        ${item.thumbnail ? `<img src="${escapeAttr(item.thumbnail)}" alt="">` : '<div class="bgm-thumb-fallback"></div>'}
+        <span class="bgm-meter" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
       <div class="bgm-info">
         <div class="bgm-title"></div>
         <div class="bgm-meta"></div>
       </div>
       <div class="bgm-actions">
-        <button type="button" class="btn-ai-action secondary is-inline bgm-play-btn">재생</button>
-        <button type="button" class="btn-ai-action secondary is-inline bgm-remove-btn">제거</button>
+        <button type="button" class="secondary-btn action-btn is-inline bgm-play-btn">재생</button>
+        <button type="button" class="control-btn bgm-remove-btn" title="목록에서 제거">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>
+          </svg>
+        </button>
       </div>
     `;
     row.querySelector('.bgm-title').textContent = item.title || item.url;
+    row.querySelector('.bgm-title').title = item.title || item.url;
+    row.querySelector('.bgm-remove-btn').setAttribute('aria-label', (item.title || item.url) + ' 목록에서 제거');
     row.querySelector('.bgm-meta').textContent = item.artist || item.url;
     row.querySelector('.bgm-play-btn').addEventListener('click', () => playBgmUrl(item.url));
     row.querySelector('.bgm-remove-btn').addEventListener('click', () => removeBgmAt(index));
@@ -194,6 +282,7 @@ function renderPlaylist() {
   });
 
   bindBgmSortable(list);
+  renderDock();
 }
 
 function escapeAttr(s) {
@@ -211,57 +300,117 @@ function nextPlaylistUrl(currentUrl) {
 }
 
 async function playNextAfterEnded(endedUrl) {
-  if (settings.loop || advancingPlaylist || autoBusy) return;
+  if (settings.loop || advancingPlaylist || pending || settings.pausedByUser || outputInterrupted) return;
+  playing = false;
   const next = nextPlaylistUrl(endedUrl || settings.currentUrl);
   if (!next) {
     settings.currentUrl = null;
+    bgmHeld = false;
     saveSettings();
     renderPlaylist();
     return;
   }
   advancingPlaylist = true;
   try {
-    await playBgmUrl(next, { silent: true });
+    await playBgmUrl(next, { silent: true, fadeIn: false });
   } finally {
     advancingPlaylist = false;
   }
 }
 
-export async function playBgmUrl(url, { silent = false, startMs = 0 } = {}) {
-  if (!url) return;
+function cancelAutoResume() {
+  handoffEpoch++;
+  autoBusy = false;
+}
+
+async function runControl(action) {
+  if (pending) return false;
+  cancelAutoResume();
+  pending = true;
+  renderDock();
   try {
-    if (!silent) showNotification('BGM을 준비하는 중…', 'info');
-    const resumeMs = Math.max(0, Math.floor(Number(startMs) || 0));
-    await invoke('bgm_play', {
-      url,
-      loopEnabled: !!settings.loop,
-      volume: settings.volume ?? 40,
-      startPositionMs: resumeMs > 0 ? resumeMs : null,
-    });
-    settings.currentUrl = url;
-    settings.positionMs = resumeMs;
-    bgmHeld = false;
+    await action();
     saveSettings();
-    startPositionPersist();
-    renderPlaylist();
-    if (!silent) showNotification('BGM 재생', 'success');
+    return true;
   } catch (err) {
-    console.error(err);
-    showNotification(`BGM 재생 실패: ${err}`, 'error');
+    showNotification('BGM 제어 실패: ' + err, 'error');
+    return false;
+  } finally {
+    pending = false;
+    document.querySelectorAll('#bgm-playlist .bgm-row').forEach(row => {
+      row.classList.toggle('is-current', row.dataset.url === settings.currentUrl);
+    });
+    renderDock();
   }
+}
+
+async function startBgm(url, startMs, resume, fadeIn = true) {
+  const current = resume ? await invoke('bgm_get_state') : null;
+  if (!outputAvailable || lockedByMain()) return;
+  playing = false;
+  const result = current?.hasTrack && current.url === url
+    ? await invoke('bgm_fade_resume', { durationMs: BGM_FADE_MS })
+    : await invoke('bgm_play', {
+        url, loopEnabled: !!settings.loop, volume: settings.volume, startPositionMs: startMs || null, fadeIn,
+      });
+  settings.currentUrl = settings.lastUrl = url;
+  settings.positionMs = result?.positionMs ?? startMs;
+  settings.pausedByUser = false;
+  outputInterrupted = bgmHeld = false;
+  playing = !!result?.playing;
+  bgmHeld = !playing;
+  startPositionPersist();
+  // The main track can start while a YouTube download is still in progress.
+  if (!outputAvailable || lockedByMain()) {
+    await invoke('bgm_pause');
+    playing = false;
+    bgmHeld = outputAvailable;
+    outputInterrupted = !outputAvailable;
+  }
+}
+
+export async function playBgmUrl(url, { silent = false, startMs = 0, fadeIn = true } = {}) {
+  if (!url || !outputAvailable || lockedByMain()) return;
+  return runControl(async () => {
+    if (!silent) showNotification('BGM을 준비하는 중…', 'info');
+    await startBgm(url, startMs, false, fadeIn);
+    if (!silent && playing) showNotification('BGM 재생', 'success');
+  });
+}
+
+function toggleDockPlayback() {
+  if (!outputAvailable || lockedByMain() || autoBusy) return;
+  return runControl(async () => {
+    if (playing && !bgmHeld) {
+      const result = await invoke('bgm_fade_pause', { durationMs: BGM_FADE_MS });
+      settings.positionMs = result?.positionMs ?? settings.positionMs;
+      settings.pausedByUser = true;
+      playing = bgmHeld = false;
+      return;
+    }
+    const url = settings.currentUrl || playlist.find(i => i.url === settings.lastUrl)?.url || playlist[0]?.url;
+    if (url) await startBgm(url, settings.currentUrl ? settings.positionMs : 0, !!settings.currentUrl);
+  });
+}
+
+function stopBgm() {
+  return runControl(async () => {
+    await invoke('bgm_stop');
+    settings.lastUrl = settings.currentUrl || settings.lastUrl;
+    settings.currentUrl = null;
+    settings.positionMs = 0;
+    settings.pausedByUser = false;
+    playing = bgmHeld = outputInterrupted = false;
+    stopPositionPersist();
+  });
 }
 
 async function removeBgmAt(index) {
   const item = playlist[index];
-  if (!item) return;
-  if (settings.currentUrl === item.url) {
-    try {
-      await invoke('bgm_stop');
-    } catch (_) {}
-    settings.currentUrl = null;
-    settings.positionMs = 0;
-    bgmHeld = false;
-    stopPositionPersist();
+  if (!item || pending) return;
+  if (settings.currentUrl === item.url && !(await stopBgm())) return;
+  if (settings.lastUrl === item.url) {
+    settings.lastUrl = null;
     saveSettings();
   }
   playlist.splice(index, 1);
@@ -309,71 +458,72 @@ export function setResumeOnPause(value) {
 }
 
 export async function onMainPlaybackPlaying() {
-  // Cancels any in-flight post-pause BGM fade-in.
-  handoffEpoch += 1;
-  if (!settings.enabled) return;
+  cancelAutoResume();
+  const epoch = handoffEpoch;
+  renderDock();
+  if (!settings.enabled || settings.pausedByUser || outputInterrupted || !settings.currentUrl) return;
+  bgmHeld = true;
   try {
+    const current = await invoke('bgm_get_state');
+    if (epoch !== handoffEpoch) return;
+    if (current?.playing) await invoke('bgm_fade_pause', { durationMs: BGM_FADE_MS });
+    if (epoch !== handoffEpoch) return;
+    playing = false;
+    renderDock();
     await persistPlaybackPosition();
-    const state = await invoke('bgm_get_state');
-    if (state?.playing) {
-      // Song resumed from pause while BGM was audible — duck without the 3s gap.
-      await invoke('bgm_fade_pause', { durationMs: BGM_FADE_MS });
-      bgmHeld = true;
-    } else if (state?.hasTrack || settings.currentUrl) {
-      // Fresh play_track already ducked in Rust; just mark held.
-      bgmHeld = true;
-    }
   } catch (err) {
     console.warn('[BGM] duck on play failed', err);
   }
 }
 
-export async function onMainPlaybackPaused() {
-  if (!settings.enabled || !settings.resumeOnPause || !bgmHeld || autoBusy) return;
-  autoBusy = true;
-  const epoch = ++handoffEpoch;
-  try {
-    await sleep(BGM_GAP_MS);
-    if (epoch !== handoffEpoch) return;
-    await invoke('bgm_fade_resume', { durationMs: BGM_FADE_MS });
-    if (epoch !== handoffEpoch) return;
-    bgmHeld = false;
-  } catch (err) {
-    console.warn('[BGM] resume on pause failed', err);
-  } finally {
-    autoBusy = false;
-  }
+export function cancelBgmHandoff() {
+  cancelAutoResume();
+  bgmHeld = playing = false;
+  outputInterrupted = !!settings.currentUrl;
+  renderDock();
 }
 
-/** finished without queue advance, or explicit stop */
-export async function onMainPlaybackEndedOrStopped({ queueAdvanced = false } = {}) {
-  if (!settings.enabled || autoBusy) return;
-  if (queueAdvanced) {
-    // Next track keeps BGM held; Rust applies the pre-song gap again.
-    bgmHeld = true;
-    handoffEpoch += 1;
-    return;
-  }
-  if (!bgmHeld && !settings.currentUrl) return;
+async function scheduleResume() {
+  if (!settings.enabled || !settings.currentUrl || settings.pausedByUser ||
+      !outputAvailable || outputInterrupted || pending || autoBusy || lockedByMain()) return;
   autoBusy = true;
   const epoch = ++handoffEpoch;
+  renderDock();
   try {
     await sleep(BGM_GAP_MS);
     if (epoch !== handoffEpoch) return;
-    const state = await invoke('bgm_get_state');
-    if (epoch !== handoffEpoch) return;
-    if (state?.hasTrack) {
-      await invoke('bgm_fade_resume', { durationMs: BGM_FADE_MS });
-      bgmHeld = false;
-    } else if (settings.currentUrl) {
-      await playBgmUrl(settings.currentUrl, { silent: true });
-      bgmHeld = false;
+    const current = await invoke('bgm_get_state');
+    if (epoch !== handoffEpoch || lockedByMain()) return;
+    if (current?.hasTrack) {
+      const resumed = current.playing ? current : await invoke('bgm_fade_resume', { durationMs: BGM_FADE_MS });
+      if (epoch !== handoffEpoch) return;
+      playing = !!resumed?.playing;
+      bgmHeld = !playing;
+    } else {
+      await playBgmUrl(settings.currentUrl, { silent: true, startMs: settings.positionMs });
     }
   } catch (err) {
     console.warn('[BGM] resume failed', err);
   } finally {
-    autoBusy = false;
+    if (epoch === handoffEpoch) autoBusy = false;
+    renderDock();
   }
+}
+
+export async function onMainPlaybackPaused() {
+  renderDock();
+  if (settings.resumeOnPause && bgmHeld) await scheduleResume();
+}
+
+export async function onMainPlaybackEndedOrStopped({ queueAdvanced = false } = {}) {
+  renderDock();
+  if (queueAdvanced) {
+    cancelAutoResume();
+    bgmHeld = !!settings.currentUrl && !settings.pausedByUser && settings.enabled;
+    renderDock();
+    return;
+  }
+  if (!playing || bgmHeld) await scheduleResume();
 }
 
 async function ensureStatusListener() {
@@ -381,21 +531,13 @@ async function ensureStatusListener() {
   statusListening = true;
   await listen('bgm-status', (event) => {
     const payload = event?.payload || {};
-    if (payload.status === 'ended') {
+    if (payload.status === 'ended' && settings.currentUrl && !pending &&
+        (!payload.url || payload.url === settings.currentUrl)) {
       settings.positionMs = 0;
       saveSettings();
       playNextAfterEnded(payload.url || settings.currentUrl);
     }
   });
-}
-
-async function resumeBgmFromLastSession() {
-  if (resumeOnLaunchDone) return;
-  resumeOnLaunchDone = true;
-  const url = settings.currentUrl;
-  if (!url) return;
-  const startMs = Math.max(0, Math.floor(Number(settings.positionMs) || 0));
-  await playBgmUrl(url, { silent: true, startMs });
 }
 
 export function initBgmPage() {
@@ -406,12 +548,16 @@ export function initBgmPage() {
   }
   initialized = true;
   loadBgmSettings();
+  // Restore the cursor only. MR handoffs must wait for an explicit BGM start.
+  if (settings.currentUrl) {
+    settings.pausedByUser = true;
+    settings.positionMs = Math.max(0, Math.floor(Number(settings.positionMs) || 0));
+  }
   loadPlaylist();
   syncPageControls();
   renderPlaylist();
   invoke('bgm_set_auto_enabled', { enabled: !!settings.enabled }).catch(() => {});
   ensureStatusListener().catch((err) => console.warn('[BGM] status listen failed', err));
-  startPositionPersist();
 
   const flushPosition = () => {
     persistPlaybackPosition();
@@ -428,9 +574,13 @@ export function initBgmPage() {
   });
   document.getElementById('toggle-bgm-enabled')?.addEventListener('change', async (e) => {
     settings.enabled = !!e.target.checked;
+    cancelAutoResume();
+    if (!settings.enabled) bgmHeld = false;
+    renderDock();
     saveSettings();
     try {
       await invoke('bgm_set_auto_enabled', { enabled: !!settings.enabled });
+      if (lockedByMain()) await onMainPlaybackPlaying();
     } catch (_) {}
   });
   document.getElementById('toggle-bgm-loop')?.addEventListener('change', async (e) => {
@@ -443,39 +593,34 @@ export function initBgmPage() {
   document.getElementById('toggle-bgm-resume-on-pause-page')?.addEventListener('change', (e) => {
     setResumeOnPause(e.target.checked);
   });
-  const volume = document.getElementById('bgm-volume');
-  volume?.addEventListener('input', async (e) => {
-    const v = Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0));
-    settings.volume = v;
-    const volumeVal = document.getElementById('bgm-volume-val');
-    if (volumeVal) volumeVal.textContent = `${v}`;
+  const changeVolume = e => {
+    settings.volume = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+    syncPageControls();
     saveSettings();
-    try {
-      await invoke('bgm_set_volume', { volume: v });
-    } catch (_) {}
+    invoke('bgm_set_volume', { volume: settings.volume }).catch(err => console.warn('[BGM] volume', err));
+  };
+  for (const id of ['bgm-volume', 'bgm-dock-volume']) {
+    document.getElementById(id)?.addEventListener('input', changeVolume);
+  }
+  for (const id of ['bgm-stop-btn', 'bgm-dock-stop']) {
+    document.getElementById(id)?.addEventListener('click', stopBgm);
+  }
+  document.getElementById('bgm-dock-link')?.addEventListener('click', () => {
+    document.getElementById('nav-bgm')?.click();
   });
-
-  document.getElementById('bgm-stop-btn')?.addEventListener('click', async () => {
-    try {
-      await persistPlaybackPosition();
-      await invoke('bgm_stop');
-      settings.currentUrl = null;
-      settings.positionMs = 0;
-      bgmHeld = false;
-      stopPositionPersist();
-      saveSettings();
-      renderPlaylist();
-    } catch (err) {
-      showNotification(`BGM 정지 실패: ${err}`, 'error');
-    }
-  });
-
-  // Restore last BGM position after the audio backend is ready.
-  setTimeout(() => {
-    resumeBgmFromLastSession().catch((err) => {
-      console.warn('[BGM] session resume failed', err);
-    });
-  }, 800);
+  for (const id of ['bgm-dock-play', 'bgm-page-play']) {
+    document.getElementById(id)?.addEventListener('click', toggleDockPlayback);
+  }
+  window.addEventListener('resize', renderDock);
+  const syncOutput = output => {
+    if (!output) return;
+    outputAvailable = !!output.active;
+    if (!outputAvailable) cancelBgmHandoff();
+    renderDock();
+  };
+  listen('audio-output-changed', e => syncOutput(e.payload))
+    .then(() => invoke('get_audio_output_state')).then(syncOutput)
+    .catch(err => console.warn('[BGM] output state', err));
 }
 
 export function onBgmTabShown() {

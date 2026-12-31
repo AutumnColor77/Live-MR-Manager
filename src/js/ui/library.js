@@ -268,7 +268,7 @@ export async function deleteSong(index) {
     } catch (err) {
       showNotification("곡 삭제 중 오류가 발생했습니다.", "error");
     }
-  });
+  }, { danger: true, confirmLabel: "삭제" });
 }
 
 export function setLibrarySelectMode(enabled) {

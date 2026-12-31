@@ -25,6 +25,9 @@ let requestsTabVisible = false;
 let seenPendingIds = new Set();
 /** Last request id we already auto-played (or skipped) for remote play bridge. */
 let lastAutoPlayRequestId = null;
+let observedSlug = null;
+let pollSequence = 0;
+let appliedSequence = 0;
 let lastMissingPlayToastId = null;
 
 function getSlug() {
@@ -79,6 +82,13 @@ function isPlayableLibrarySong(song) {
 async function maybeAutoPlayFromRemote(status, requests, slug) {
   const nowPlaying = resolveNowPlaying(status, requests);
   const requestId = nowPlaying?.id || null;
+  // The first snapshot describes an existing queue, not a new play command.
+  if (observedSlug !== slug) {
+    observedSlug = slug;
+    lastAutoPlayRequestId = requestId;
+    lastMissingPlayToastId = null;
+    return;
+  }
   if (!requestId) {
     lastAutoPlayRequestId = null;
     return;
@@ -98,7 +108,7 @@ async function maybeAutoPlayFromRemote(status, requests, slug) {
     return;
   }
 
-  if (state.currentTrack === song.path && state.isPlaying) {
+  if (state.currentTrack?.path === song.path && state.isPlaying) {
     lastAutoPlayRequestId = requestId;
     return;
   }
@@ -124,8 +134,11 @@ async function maybeAutoPlayFromRemote(status, requests, slug) {
 
 async function pollOnce() {
   if (isPromoModeActive()) return;
+  const sequence = ++pollSequence;
   const slug = getSlug();
   const token = await getSongbookToken();
+  const stale = () => sequence <= appliedSequence || slug !== getSlug();
+  if (stale()) return;
   if (!token || !slug) {
     stopSongbookRequestPoller();
     updateBadge(0);
@@ -138,6 +151,8 @@ async function pollOnce() {
       fetchAdminRequests(slug),
     ]);
     await loadSongLinks();
+    if (stale()) return;
+    appliedSequence = sequence;
     detectNewPending(requests);
     syncPlaybackQueueFromRequests(requests);
     await maybeAutoPlayFromRemote(status, requests, slug);
@@ -145,6 +160,7 @@ async function pollOnce() {
       detail: { status, requests, slug },
     }));
   } catch (err) {
+    if (sequence < appliedSequence || slug !== getSlug()) return;
     if (err instanceof SongbookAuthError) {
       window.dispatchEvent(new CustomEvent('songbook-requests-auth-expired'));
       stopSongbookRequestPoller();
@@ -161,6 +177,7 @@ export function startSongbookRequestPoller() {
 }
 
 export function stopSongbookRequestPoller() {
+  resetRemotePlayback();
   if (pollTimer !== null) {
     window.clearInterval(pollTimer);
     pollTimer = null;
@@ -197,12 +214,18 @@ export function onRequestsTabHidden() {
   updateBadge(unseen);
 }
 
+function resetRemotePlayback() {
+  appliedSequence = ++pollSequence;
+  observedSlug = null;
+  lastAutoPlayRequestId = null;
+  lastMissingPlayToastId = null;
+}
+
 export function resetSongbookPollerState() {
   lastPendingIds = new Set();
   lastPendingCount = 0;
   seenPendingIds = new Set();
-  lastAutoPlayRequestId = null;
-  lastMissingPlayToastId = null;
+  resetRemotePlayback();
   updateBadge(0);
 }
 

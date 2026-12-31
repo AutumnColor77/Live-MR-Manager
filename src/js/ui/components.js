@@ -120,7 +120,7 @@ function ensureTaskSectionToggles() {
         openConfirmModal(
           '대기열 전체 지우기',
           '진행 중인 정렬이 있습니다. 취소하고 대기열을 모두 지울까요?',
-          () => { doClear(); }
+          () => { doClear(); }, { danger: true, confirmLabel: "지우기" }
         );
       } else {
         await doClear();
@@ -149,7 +149,7 @@ function ensureTaskSectionToggles() {
         openConfirmModal(
           '대기열 전체 지우기',
           '진행 중인 분리가 있습니다. 취소하고 대기열을 모두 지울까요?',
-          () => { doClear(); }
+          () => { doClear(); }, { danger: true, confirmLabel: "지우기" }
         );
       } else {
         await doClear();

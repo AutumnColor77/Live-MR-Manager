@@ -81,7 +81,7 @@ export function initManagerEvents() {
           } catch (err) {
             showNotification("곡 삭제 실패", "error");
           }
-        });
+        }, { danger: true, confirmLabel: "삭제" });
       }
     };
   }
@@ -129,7 +129,7 @@ export function initManagerEvents() {
         } catch (err) {
           showNotification("일부 곡 삭제 중 오류가 발생했습니다.", "error");
         }
-      });
+      }, { danger: true, confirmLabel: "삭제" });
     };
   }
 

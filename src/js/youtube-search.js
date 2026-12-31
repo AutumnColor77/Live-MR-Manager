@@ -200,8 +200,8 @@ function renderResults(results) {
             <p class="yt-search-meta">${escapeHtml(meta)}</p>
           </div>
           <div class="yt-search-actions">
-            <button type="button" class="btn-ai-action secondary is-inline yt-search-preview-btn" data-index="${index}">미리듣기</button>
-            <button type="button" class="btn-ai-action is-inline yt-search-add-btn" data-index="${index}">추가</button>
+            <button type="button" class="secondary-btn action-btn is-inline yt-search-preview-btn" data-index="${index}">미리듣기</button>
+            <button type="button" class="secondary-btn action-btn is-inline yt-search-add-btn" data-index="${index}">추가</button>
           </div>
         </article>
       `;

@@ -8,7 +8,7 @@ import { updateTaskUI, updateAiModelStatus, updateCardStatusBadge, updateAiToggl
 import { renderLibrary } from '../ui/library.js';
 import { showNotification } from '../utils.js';
 import { invoke } from '../tauri-bridge.js';
-import { youtubePathsMatch } from '../youtube-utils.js';
+import { isPlaceholderAudioPath, resolvePlayableAudioPath, youtubePathsMatch } from '../youtube-utils.js';
 let backendListenersInitialized = false;
 let taskUiUpdateScheduled = false;
 
@@ -125,12 +125,15 @@ export async function setupBackendListeners() {
       import('../bgm.js').then(({ onMainPlaybackPlaying }) => onMainPlaybackPlaying()).catch(() => {});
     } else if (["finished", "error", "paused", "stopped"].includes(s)) {
       // Ignore finished/paused during seek to prevent snapback
-      if (state.isSeeking && (s === "finished" || s === "paused")) return;
+      if (state.isSeeking && message !== "output-lost" && (s === "finished" || s === "paused")) return;
 
       state.isPlaying = false;
       state.rafId = null;
 
-      if (s === "paused") {
+      if (s === "paused" && message === "output-lost") {
+        const { cancelBgmHandoff } = await import('../bgm.js');
+        cancelBgmHandoff();
+      } else if (s === "paused") {
         import('../bgm.js').then(({ onMainPlaybackPaused }) => onMainPlaybackPaused()).catch(() => {});
       }
 
@@ -148,8 +151,9 @@ export async function setupBackendListeners() {
         if (!advanced) {
           // Reload track in paused state at 0:00 so it can be replayed
           const { playTrack } = await import('../audio.js');
-          if (state.currentTrack?.path) {
-            await playTrack(state.currentTrack.path, state.trackDurationMs, false);
+          const path = resolvePlayableAudioPath(state.currentTrack);
+          if (path && !isPlaceholderAudioPath(path)) {
+            await playTrack(path, state.trackDurationMs, false);
           }
 
           // Force UI reset to 0:00

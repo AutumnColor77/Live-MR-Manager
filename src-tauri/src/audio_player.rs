@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 use std::path::PathBuf;
 
 use rodio::source::{SeekError, UniformSourceIterator};
-use rodio::{Source, Player, MixerDeviceSink, DeviceSinkBuilder};
+use rodio::{Source, Player};
 use rubato::{FastFixedIn, PolynomialDegree, Resampler};
 use crate::types::AppState;
 use parking_lot::Mutex;
 use once_cell::sync::Lazy;
 use tauri::Emitter;
-use cpal::traits::{HostTrait, DeviceTrait};
+
 
 pub static ACTIVE_DOWNLOADS: Lazy<Mutex<HashSet<PathBuf>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 pub static DOWNLOAD_FINISHED_NOTIFIER: Lazy<Mutex<HashMap<PathBuf, Arc<tokio::sync::Notify>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -627,7 +627,7 @@ pub struct SeekToArgs {
 // --- AppState is in types.rs ---
 
 pub struct AudioHandler {
-    pub _stream: MixerDeviceSink, // Keep alive
+    pub mixer: Arc<Mutex<rodio::mixer::MixerSource>>,
     pub controller: Mutex<Player>,
     /// Broadcast BGM — same mixer, independent of main `controller.clear()`.
     pub bgm_controller: Mutex<Player>,
@@ -646,36 +646,16 @@ pub struct AudioHandler {
 }
 
 pub static AUDIO_HANDLER: Lazy<Result<Arc<AudioHandler>, String>> = Lazy::new(|| {
-    let stream = match DeviceSinkBuilder::open_default_sink() {
-        Ok(s) => s,
-        Err(e) => return Err(format!("오디오 출력을 열지 못했습니다: {}", e)),
-    };
-    
-    let host = cpal::default_host();
-    let device = host.default_output_device();
-    let device_name = match device.as_ref() {
-        #[allow(deprecated)]
-        Some(d) => d.name().unwrap_or_else(|_| "Unknown Device".into()),
-        None => "Unknown Device".to_string(),
-    };
-    
-    let (mut device_rate, mut device_channels) = if let Some(ref d) = device {
-        let config_res = d.default_output_config();
-        if let Ok(config) = config_res {
-            (u32::from(config.sample_rate()), config.channels() as u16)
-        } else { (44100, 2) }
-    } else { (44100, 2) };
-
-    if device_rate == 0 { device_rate = 44100; }
-    if device_channels == 0 { device_channels = 2; }
-
-    sys_log(&format!("[AUDIO] Device Initialized: {} ({}Hz, {}ch)", device_name, device_rate, device_channels));
-    
-    let player = Player::connect_new(&stream.mixer());
-    let bgm_player = Player::connect_new(&stream.mixer());
+    // Keep both player queues and the DSP format independent of the endpoint.
+    let device_rate = crate::audio_output::RATE;
+    let device_channels = crate::audio_output::CHANNELS;
+    let (bus, mixer) = rodio::mixer::mixer(
+        NonZeroU16::new(device_channels).unwrap(), NonZeroU32::new(device_rate).unwrap());
+    let player = Player::connect_new(&bus);
+    let bgm_player = Player::connect_new(&bus);
 
     Ok(Arc::new(AudioHandler {
-        _stream: stream,
+        mixer: Arc::new(Mutex::new(mixer)),
         controller: Mutex::new(player),
         bgm_controller: Mutex::new(bgm_player),
         state: Mutex::new(AppState::default()),

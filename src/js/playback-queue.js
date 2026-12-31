@@ -116,6 +116,12 @@ export function clearPlaybackQueue() {
   window.dispatchEvent(new CustomEvent('playback-queue-changed'));
 }
 
+function isCurrentQueueItem(item) {
+  const song = state.currentTrack;
+  if (item.localUuid && song?.localUuid) return item.localUuid === song.localUuid;
+  return item.path === song?.path || item.path === resolvePlayableAudioPath(song);
+}
+
 export async function playQueueItem(item, { patchPlaying = true, slug, playNow = true } = {}) {
   if (!item?.path) {
     showNotification('라이브러리에 없는 곡입니다.', 'warning');
@@ -152,7 +158,7 @@ export async function advanceQueueAfterFinished() {
   const currentPath = state.currentTrack?.path;
   if (!queue.length || !currentPath) return false;
 
-  const currentIdx = queue.findIndex((item) => item.path === currentPath);
+  const currentIdx = queue.findIndex(isCurrentQueueItem);
   if (currentIdx < 0) return false;
 
   const finished = queue[currentIdx];
@@ -213,7 +219,7 @@ export async function navigatePlaybackQueue(direction) {
   const currentPath = state.currentTrack?.path;
   if (!queue.length || !currentPath) return false;
 
-  const currentIdx = queue.findIndex((item) => item.path === currentPath);
+  const currentIdx = queue.findIndex(isCurrentQueueItem);
   if (currentIdx < 0) return false;
 
   const { getActiveChannelSlug, patchRequestStatus } = await import('./songbook-requests-api.js');

@@ -24,6 +24,16 @@ static BGM_AUTO_ENABLED: AtomicBool = AtomicBool::new(true);
 static BGM_HAS_TRACK: AtomicBool = AtomicBool::new(false);
 static BGM_GENERATION: AtomicU64 = AtomicU64::new(0);
 static BGM_FADE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static MAIN_RESUME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// Keep late BGM downloads and scheduled fade-ins from starting during the handoff.
+pub async fn before_main_resume() -> Result<tokio::sync::MutexGuard<'static, ()>, String> {
+    let guard = MAIN_RESUME.try_lock().map_err(|_| "재생 전환 중입니다.")?;
+    if BGM_AUTO_ENABLED.load(Ordering::SeqCst) && BGM_HAS_TRACK.load(Ordering::SeqCst) {
+        bgm_fade_pause(Some(BGM_FADE_MS)).await?;
+    }
+    Ok(guard)
+}
 
 /// How long to keep retrying decode while the cache is still growing / downloading.
 const BGM_DECODE_RETRY_BUDGET: Duration = Duration::from_secs(45);
@@ -41,6 +51,25 @@ pub struct BgmState {
     pub volume: u32,
     pub loop_enabled: bool,
     pub position_ms: u64,
+}
+
+pub fn output_lost(handler: &crate::audio_player::AudioHandler) {
+    BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    handler.bgm_controller.lock().pause();
+}
+
+fn resume_output(handler: &crate::audio_player::AudioHandler, output: u64) -> Result<(), String> {
+    let bgm = handler.bgm_controller.lock();
+    crate::audio_output::check(output)?;
+    // A main track may start while BGM is still downloading or decoding.
+    if BGM_AUTO_ENABLED.load(Ordering::SeqCst)
+        && (MAIN_RESUME.try_lock().is_err() || handler.state.lock().is_playing)
+    {
+        bgm.pause();
+        return Ok(());
+    }
+    bgm.play();
+    Ok(())
 }
 
 fn handler() -> Result<Arc<crate::audio_player::AudioHandler>, String> {
@@ -139,6 +168,7 @@ pub async fn duck_before_main_track() {
 
 /// Resume held BGM with fade-in (gap should already have been waited by caller if needed).
 pub async fn fade_resume_bgm(duration_ms: Option<u64>) -> Result<BgmState, String> {
+    let output = crate::audio_output::ticket()?;
     let handler = handler()?;
     if !BGM_HAS_TRACK.load(Ordering::SeqCst) {
         return Ok(bgm_state_inner(&handler));
@@ -146,28 +176,43 @@ pub async fn fade_resume_bgm(duration_ms: Option<u64>) -> Result<BgmState, Strin
 
     let fade_ms = duration_ms.unwrap_or(BGM_FADE_MS);
     let fade_gen = BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let target = preferred_bgm_gain(&handler);
-
-    set_bgm_gain(&handler, 0.0);
     let empty = {
         let bgm = handler.bgm_controller.lock();
         bgm.empty()
     };
     if empty {
         let path = BGM_PATH.lock().clone();
-                    if let Some(path) = path {
+        if let Some(path) = path {
             append_bgm_from_path(handler.clone(), path, None).await?;
         } else {
             return Ok(bgm_state_inner(&handler));
         }
     }
-    {
-        let bgm = handler.bgm_controller.lock();
-        bgm.play();
+    if BGM_FADE_GENERATION.load(Ordering::SeqCst) != fade_gen {
+        return Ok(bgm_state_inner(&handler));
+    }
+    fade_in_output(&handler, output, fade_ms, fade_gen).await?;
+    Ok(bgm_state_inner(&handler))
+}
+
+async fn fade_in_output(
+    handler: &crate::audio_player::AudioHandler,
+    output: u64,
+    fade_ms: u64,
+    fade_gen: u64,
+) -> Result<(), String> {
+    let target = preferred_bgm_gain(handler);
+    set_bgm_gain(handler, 0.0);
+    resume_output(handler, output)?;
+    if !bgm_is_audible(handler) {
+        return Ok(());
     }
     sys_log(&format!("[BGM] Fade in {}ms", fade_ms));
-    fade_bgm_gain(&handler, 0.0, target, fade_ms, fade_gen).await;
-    Ok(bgm_state_inner(&handler))
+    fade_bgm_gain(handler, 0.0, target, fade_ms, fade_gen).await;
+    if BGM_FADE_GENERATION.load(Ordering::SeqCst) == fade_gen {
+        apply_bgm_volume(handler);
+    }
+    Ok(())
 }
 
 fn file_len(path: &PathBuf) -> u64 {
@@ -287,6 +332,7 @@ fn spawn_bgm_loop_monitor(
             }
 
             if BGM_LOOP.load(Ordering::SeqCst) {
+                let Ok(output) = crate::audio_output::ticket() else { continue };
                 sys_log("[BGM] Loop restart");
                 {
                     let bgm = handler.bgm_controller.lock();
@@ -299,7 +345,7 @@ fn spawn_bgm_loop_monitor(
                     BGM_HAS_TRACK.store(false, Ordering::SeqCst);
                     break;
                 }
-                handler.bgm_controller.lock().play();
+                let _ = resume_output(&handler, output);
                 continue;
             }
 
@@ -359,22 +405,26 @@ pub async fn bgm_play(
     loop_enabled: Option<bool>,
     volume: Option<u32>,
     start_position_ms: Option<u64>,
+    fade_in: Option<bool>,
 ) -> Result<BgmState, String> {
     let url = crate::ipc_validate::validate_youtube_or_http_url(&url)?;
     let loop_on = loop_enabled.unwrap_or(true);
     BGM_LOOP.store(loop_on, Ordering::SeqCst);
     let start_ms = start_position_ms.filter(|m| *m > 0);
 
+    let output = crate::audio_output::ticket()?;
     let handler = handler()?;
     if let Some(v) = volume {
         handler.bgm_volume.store(v.min(100), Ordering::SeqCst);
     }
 
+    BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst);
     let gen = BGM_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     {
         let bgm = handler.bgm_controller.lock();
         bgm.stop();
         bgm.clear();
+        bgm.pause();
     }
     BGM_HAS_TRACK.store(false, Ordering::SeqCst);
 
@@ -400,14 +450,16 @@ pub async fn bgm_play(
     }
 
     try_append_with_optional_redownload(&window, handler.clone(), &url, &dest, start_ms).await?;
-    {
-        let bgm = handler.bgm_controller.lock();
-        bgm.play();
-    }
-
+    crate::audio_output::check(output)?;
     *BGM_URL.lock() = Some(url.clone());
     *BGM_PATH.lock() = Some(dest.clone());
     BGM_HAS_TRACK.store(true, Ordering::SeqCst);
+    if fade_in.unwrap_or(false) {
+        let fade_gen = BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        fade_in_output(&handler, output, BGM_FADE_MS, fade_gen).await?;
+    } else {
+        resume_output(&handler, output)?;
+    }
     spawn_bgm_loop_monitor(handler.clone(), dest, gen, window.clone());
 
     sys_log(&format!(
@@ -427,6 +479,7 @@ pub async fn bgm_play(
 
 #[tauri::command]
 pub fn bgm_pause() -> Result<BgmState, String> {
+    BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst);
     let handler = handler()?;
     if BGM_HAS_TRACK.load(Ordering::SeqCst) {
         handler.bgm_controller.lock().pause();
@@ -438,6 +491,7 @@ pub fn bgm_pause() -> Result<BgmState, String> {
 #[tauri::command]
 pub async fn bgm_resume() -> Result<BgmState, String> {
     // Instant resume (pause toggle). Song handoff uses `bgm_fade_resume`.
+    let output = crate::audio_output::ticket()?;
     let handler = handler()?;
     if BGM_HAS_TRACK.load(Ordering::SeqCst) {
         BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -450,10 +504,10 @@ pub async fn bgm_resume() -> Result<BgmState, String> {
             let path = BGM_PATH.lock().clone();
             if let Some(path) = path {
                 append_bgm_from_path(handler.clone(), path, None).await?;
-                handler.bgm_controller.lock().play();
+                resume_output(&handler, output)?;
             }
         } else {
-            handler.bgm_controller.lock().play();
+            resume_output(&handler, output)?;
         }
         sys_log("[BGM] Resumed");
     }
@@ -476,8 +530,8 @@ pub async fn bgm_fade_pause(duration_ms: Option<u64>) -> Result<BgmState, String
     let fade_ms = duration_ms.unwrap_or(BGM_FADE_MS);
     let fade_gen = BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     if bgm_is_audible(&handler) {
-        let from = preferred_bgm_gain(&handler);
-        sys_log(&format!("[BGM] Fade pause {}ms (song resumed)", fade_ms));
+        let from = handler.bgm_controller.lock().volume();
+        sys_log(&format!("[BGM] Fade pause {}ms", fade_ms));
         fade_bgm_gain(&handler, from, 0.0, fade_ms, fade_gen).await;
         if BGM_FADE_GENERATION.load(Ordering::SeqCst) != fade_gen {
             return Ok(bgm_state_inner(&handler));
@@ -489,6 +543,7 @@ pub async fn bgm_fade_pause(duration_ms: Option<u64>) -> Result<BgmState, String
 
 #[tauri::command]
 pub fn bgm_stop() -> Result<BgmState, String> {
+    BGM_FADE_GENERATION.fetch_add(1, Ordering::SeqCst);
     BGM_GENERATION.fetch_add(1, Ordering::SeqCst);
     let handler = handler()?;
     {
@@ -550,6 +605,65 @@ fn bgm_state_inner(handler: &crate::audio_player::AudioHandler) -> BgmState {
         loop_enabled: BGM_LOOP.load(Ordering::SeqCst),
         position_ms,
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "uses a physical audio output with silent samples"]
+fn bgm_dock_transport() {
+    crate::audio_output::tests::with_default_output(|| {
+        let h = handler().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        h.bgm_controller.lock().append(rodio::buffer::SamplesBuffer::new(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU32::new(48000).unwrap(),
+            vec![0f32; 48000 * 24],
+        ));
+        BGM_HAS_TRACK.store(true, Ordering::SeqCst);
+        bgm_set_volume(18).unwrap();
+        rt.block_on(async {
+            let mid_fade = || async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let gain = h.bgm_controller.lock().volume();
+                assert!(gain > 0.0 && gain < preferred_bgm_gain(&h));
+            };
+            let (started, _) = tokio::join!(bgm_fade_resume(Some(500)), mid_fade());
+            assert!(started.unwrap().playing);
+            assert_eq!(h.bgm_controller.lock().volume(), preferred_bgm_gain(&h));
+            let (paused, _) = tokio::join!(bgm_fade_pause(Some(500)), mid_fade());
+            assert!(!paused.unwrap().playing);
+            assert_eq!(h.bgm_controller.lock().volume(), 0.0);
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let paused = bgm_state_inner(&h).position_ms;
+        assert!(paused > 0);
+        assert_eq!(bgm_set_volume(18).unwrap().volume, 18);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(bgm_state_inner(&h).position_ms, paused);
+        h.state.lock().is_playing = true;
+        assert!(!rt.block_on(bgm_resume()).unwrap().playing);
+        h.state.lock().is_playing = false;
+        assert!(rt.block_on(bgm_resume()).unwrap().playing);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(bgm_state_inner(&h).position_ms > paused);
+        h.controller.lock().pause();
+        rt.block_on(async {
+            let resume = crate::audio_commands::toggle_playback();
+            let observe = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert!(h.controller.lock().is_paused());
+                assert!(bgm_state_inner(&h).playing);
+            };
+            let (result, _) = tokio::join!(resume, observe);
+            assert!(result.unwrap());
+            assert!(!h.controller.lock().is_paused());
+            assert!(!bgm_state_inner(&h).playing);
+            assert!(!crate::audio_commands::toggle_playback().await.unwrap());
+        });
+        let stopped = bgm_stop().unwrap();
+        assert!(!stopped.has_track && !stopped.playing);
+        assert_eq!(stopped.position_ms, 0);
+    });
 }
 
 #[tauri::command]

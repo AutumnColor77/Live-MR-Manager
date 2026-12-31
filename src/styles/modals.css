@@ -156,7 +156,7 @@
   gap: 0;
 }
 
-.confirm-box #confirm-message {
+.confirm-box .modal-body p {
   margin: 0;
   font-size: 0.92rem;
   line-height: 1.55;
@@ -175,6 +175,30 @@
 
 .confirm-box .modal-footer button {
   min-width: 92px;
+  transition-property: transform, box-shadow, filter;
+}
+
+/* Native dialog keeps keyboard focus inside the Songbook confirmation. */
+dialog.songbook-report[open] {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+}
+
+dialog.songbook-report::backdrop { background: transparent; }
+.songbook-report .confirm-box { position: relative; overflow-wrap: anywhere; }
+.songbook-report .multiple-choices { max-width: 520px; }
+.songbook-report .modal-header { flex-shrink: 0; padding-right: 28px; }
+.songbook-report .modal-body { overflow-y: auto; }
+.songbook-report .modal-footer {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-height: 30vh;
+  overflow-y: auto;
 }
 
 @keyframes modalScale {
@@ -283,7 +307,7 @@
   font-size: 0.85rem;
   height: var(--btn-h-md);
   font-weight: 700;
-  border-radius: 9px;
+  border-radius: 10px;
   cursor: pointer;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   display: inline-flex;
@@ -291,7 +315,7 @@
   justify-content: center;
 }
 
-.modal-footer button:hover {
+.modal-footer button:enabled:hover:not(.danger-btn) {
   filter: brightness(1.1);
   box-shadow: 0 0 12px rgb(var(--accent-rgb) / 0.2);
 }

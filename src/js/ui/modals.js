@@ -137,6 +137,8 @@ export function closeEditModal() {
   state.editingSongIndex = null;
 }
 
+let confirmOpener;
+
 export function openConfirmModal(title, message, onConfirm, options = {}) {
   if (!elements.confirmModal) return;
   
@@ -153,7 +155,8 @@ export function openConfirmModal(title, message, onConfirm, options = {}) {
   
   if (titleEl) titleEl.textContent = title;
   if (msgEl) msgEl.textContent = message;
-  applyConfirmLabel(confirmBtn, options.confirmLabel);
+  confirmBtn.textContent = options.confirmLabel?.trim() || "확인";
+  confirmBtn.classList.toggle("danger-btn", options.danger === true);
   
   confirmBtn.onclick = () => {
     onConfirm();
@@ -169,30 +172,31 @@ export function openConfirmModal(title, message, onConfirm, options = {}) {
     if (e.target === elements.confirmModal) closeConfirmModal();
   };
 
+  confirmOpener = document.activeElement;
+  elements.confirmModal.onkeydown = event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelBtn.click();
+    } else if (event.key === "Tab") {
+      const first = closeIcon || cancelBtn;
+      if (document.activeElement === (event.shiftKey ? first : confirmBtn)) {
+        event.preventDefault();
+        (event.shiftKey ? confirmBtn : first).focus();
+      }
+    }
+  };
   elements.confirmModal.classList.add("active");
-}
-
-function applyConfirmLabel(confirmBtn, confirmLabel) {
-  const label = String(confirmLabel || "").trim();
-  if (!label) return;
-  if (!confirmBtn.dataset.defaultLabel) {
-    confirmBtn.dataset.defaultLabel = confirmBtn.textContent || "확인";
-    confirmBtn.dataset.defaultDanger = confirmBtn.classList.contains("danger-btn") ? "1" : "0";
-  }
-  confirmBtn.textContent = label;
-  confirmBtn.classList.remove("danger-btn");
-}
-
-function restoreConfirmLabel() {
-  const confirmBtn = document.getElementById("confirm-ok") || document.getElementById("confirm-yes");
-  if (!confirmBtn?.dataset.defaultLabel) return;
-  confirmBtn.textContent = confirmBtn.dataset.defaultLabel;
-  if (confirmBtn.dataset.defaultDanger === "1") confirmBtn.classList.add("danger-btn");
-  delete confirmBtn.dataset.defaultLabel;
-  delete confirmBtn.dataset.defaultDanger;
+  cancelBtn.focus();
 }
 
 export function closeConfirmModal() {
-  restoreConfirmLabel();
+  const button = document.getElementById("confirm-ok") || document.getElementById("confirm-yes");
+  if (button) {
+    button.textContent = "확인";
+    button.classList.remove("danger-btn");
+  }
   if (elements.confirmModal) elements.confirmModal.classList.remove("active");
+  confirmOpener?.focus();
+  confirmOpener = null;
 }

@@ -168,16 +168,16 @@ function queueActionsHtml(item) {
     return `
       <div class="request-queue-actions">
         ${localBadge}
-        <button type="button" class="btn-ai-action secondary btn-sm request-act" data-act="done" data-id="${id}">완료</button>
-        <button type="button" class="btn-ai-action secondary btn-sm request-act" data-act="rejected" data-id="${id}">거절</button>
+        <button type="button" class="secondary-btn action-btn btn-sm request-act" data-act="done" data-id="${id}">완료</button>
+        <button type="button" class="secondary-btn action-btn btn-sm request-act" data-act="rejected" data-id="${id}">거절</button>
       </div>`;
   }
   return `
     <div class="request-queue-actions">
       ${localBadge}
-      <button type="button" class="btn-ai-action btn-sm request-act" data-act="playing" data-id="${id}" ${hasLocal ? '' : 'disabled title="라이브러리에 없는 곡"'}>재생</button>
-      <button type="button" class="btn-ai-action secondary btn-sm request-act" data-act="done" data-id="${id}">완료</button>
-      <button type="button" class="btn-ai-action secondary btn-sm request-act" data-act="rejected" data-id="${id}">거절</button>
+      <button type="button" class="secondary-btn action-btn btn-sm request-act" data-act="playing" data-id="${id}" ${hasLocal ? '' : 'disabled title="라이브러리에 없는 곡"'}>재생</button>
+      <button type="button" class="secondary-btn action-btn btn-sm request-act" data-act="done" data-id="${id}">완료</button>
+      <button type="button" class="secondary-btn action-btn btn-sm request-act" data-act="rejected" data-id="${id}">거절</button>
     </div>`;
 }
 
@@ -220,7 +220,7 @@ function renderDashboard(status, requests) {
               <div class="ai-model-desc" id="requests-accepting-desc">시청자 페이지에서 곡 신청을 받습니다.</div>
             </div>
             <div class="ai-actions-right">
-              <button type="button" id="requests-accepting-toggle" class="btn-ai-action">신청 마감하기</button>
+              <button type="button" id="requests-accepting-toggle" class="primary-btn action-btn">신청 마감하기</button>
             </div>
           </div>
         </section>
@@ -247,7 +247,7 @@ function renderDashboard(status, requests) {
                   <span class="slider round"></span>
                 </label>
               </div>
-              <button type="button" id="requests-dup-toggle" class="task-section-clear">중복 신청 차단</button>
+              <button type="button" id="requests-dup-toggle" class="task-section-clear">중복신청 허용중</button>
               <button type="button" id="requests-queue-clear" class="task-section-clear">대기열 비우기</button>
             </div>
           </div>
@@ -300,7 +300,8 @@ function renderDashboard(status, requests) {
   }
   if (toggle) {
     toggle.textContent = accepting ? '신청 마감하기' : '신청 다시 열기';
-    toggle.classList.toggle('secondary', !accepting);
+    toggle.classList.toggle('secondary-btn', !accepting);
+    toggle.classList.toggle('primary-btn', accepting);
   }
 
   const countEl = document.getElementById('requests-queue-count');
@@ -312,7 +313,7 @@ function renderDashboard(status, requests) {
 
   const dupToggle = document.getElementById('requests-dup-toggle');
   if (dupToggle) {
-    dupToggle.textContent = blocking ? '중복 신청 허용' : '중복 신청 차단';
+    dupToggle.textContent = blocking ? '중복신청 차단중' : '중복신청 허용중';
     dupToggle.classList.toggle('is-blocking', blocking);
     dupToggle.title = blocking
       ? '중복 신청을 다시 허용합니다'
@@ -499,7 +500,7 @@ function paintChannelGate(root) {
     <div class="requests-gate-state" id="requests-empty-state">
       <p>신청을 받으려면 Songbook 채널이 필요합니다.</p>
       <div class="requests-gate-actions">
-        <button type="button" class="btn-ai-action requests-gate-btn" id="btn-requests-create-channel">채널 만들기</button>
+        <button type="button" class="primary-btn action-btn requests-gate-btn" id="btn-requests-create-channel">채널 만들기</button>
       </div>
     </div>`;
   document.getElementById('btn-requests-create-channel')?.addEventListener('click', () => void createChannelFromRequests());
@@ -510,7 +511,7 @@ function paintLoadError(root) {
     <div class="requests-gate-state" id="requests-empty-state">
       <p>신청목록을 불러오지 못했습니다.</p>
       <div class="requests-gate-actions">
-        <button type="button" class="btn-ai-action requests-gate-btn" id="btn-requests-retry">다시 시도</button>
+        <button type="button" class="primary-btn action-btn requests-gate-btn" id="btn-requests-retry">다시 시도</button>
       </div>
     </div>`;
   document.getElementById('btn-requests-retry')?.addEventListener('click', () => void refreshPage());

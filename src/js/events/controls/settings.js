@@ -2,6 +2,7 @@
  * Settings page control listeners
  */
 import { state } from '../../state.js';
+import { initAudioOutput } from '../../audio-output.js';
 import { elements } from '../../ui/elements.js';
 import { loadLibrary } from '../../audio.js';
 import { getAppHandler } from '../../app-context.js';
@@ -58,6 +59,7 @@ async function reloadLibraryAfterSpreadsheetImport(result) {
 }
 
 export function initSettingsListeners({ syncAllOverlayStylesToBackend }) {
+  initAudioOutput();
   if (elements.btnExportBackup) {
     elements.btnExportBackup.onclick = async () => {
       const { showNotification } = await import('../../utils.js');

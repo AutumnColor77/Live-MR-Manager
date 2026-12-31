@@ -112,6 +112,7 @@ export function switchTab(tabId, options = {}) {
   updateBroadcastTasksControlVisibility();
 
   if (elements.settingsPage) elements.settingsPage.style.display = tabId === "settings" ? "block" : "none";
+  if (tabId === "settings") void import('../audio-output.js').then(m => m.refreshAudioOutput());
   if (elements.tasksPage) elements.tasksPage.style.display = tabId === "tasks" ? "block" : "none";
   if (elements.overlayPage) elements.overlayPage.style.display = tabId === "overlay" ? "block" : "none";
   if (elements.youtubePage) elements.youtubePage.style.display = isYoutubeTab ? "block" : "none";

@@ -19,15 +19,95 @@
 }
 
 .dock-inner {
-  max-width: 1400px;
   margin: 0 auto;
   width: 100%;
-  padding: 0 32px;
+  padding: 0 24px;
   display: grid;
-  /* 썸네일 · 곡 정보 · AI · 오디오 패널 · 현재 곡 ⋯ 메뉴 */
-  grid-template-columns: auto 1fr auto auto auto;
+  /* 썸네일 · 곡 정보 · AI · 오디오 패널 · 현재 곡 ⋯ 메뉴 · BGM */
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto 230px;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
+}
+
+.bgm-dock {
+  border-left: 1px solid var(--glass-border);
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  color: var(--text-dim);
+  --bgm-indicator: var(--text-dim);
+}
+.bgm-dock-row { display: flex; gap: 9px; align-items: center; min-height: 32px; }
+#bgm-dock-link {
+  background: none;
+  color: var(--text-main);
+  font: inherit;
+  font-size: .88rem;
+  font-weight: 800;
+  border: 0;
+  padding: 6px 0;
+  cursor: pointer;
+}
+#bgm-dock-link:hover { color: var(--accent-primary); }
+#bgm-dock-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: auto;
+  white-space: nowrap;
+  font-size: .72rem;
+  font-weight: 700;
+}
+#bgm-dock-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bgm-indicator);
+}
+.bgm-dock[data-mode="playing"] { --bgm-indicator: #22bb86; }
+.bgm-dock[data-mode="paused"] { --bgm-indicator: #e6a331; }
+.bgm-dock[data-mode="blocked"] { --bgm-indicator: #ef6068; }
+.bgm-dock:is([data-mode="held"], [data-mode="loading"]) { --bgm-indicator: var(--accent-primary); }
+.bgm-dock[data-mode="loading"] #bgm-dock-status::before {
+  background: transparent;
+  border: 2px solid var(--accent-primary);
+  border-right-color: transparent;
+  animation: bgm-loading .8s linear infinite;
+}
+@keyframes bgm-loading { to { transform: rotate(360deg); } }
+.bgm-dock .control-btn:disabled { opacity: .4; cursor: default; transform: none; pointer-events: none; }
+#bgm-dock-play:not(.is-playing) .bgm-pause-icon,
+#bgm-dock-play.is-playing .bgm-play-icon { display: none; }
+#bgm-dock-volume { flex: 1; min-width: 0; cursor: pointer; }
+#bgm-dock-volume:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 5px; }
+#bgm-dock-value {
+  min-width: 32px;
+  color: var(--accent-primary);
+  text-align: right;
+  font-size: .75rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.control-dock .playing-top-row .song-artist { max-width: 30%; }
+@media (max-width: 1399px) {
+  .dock-inner { padding: 0 20px; gap: 12px; grid-template-columns: auto minmax(0, 1fr) auto auto auto 200px; }
+  .bgm-dock { padding-left: 12px; }
+  .bgm-dock-row { gap: 6px; }
+  .bgm-dock .control-btn { width: 30px; height: 30px; }
+}
+@media (max-width: 1199px) {
+  .dock-inner { gap: 9px; grid-template-columns: auto minmax(0, 1fr) auto 262px auto 160px; }
+  .dock-inner .song-artist { display: none; }
+  .dock-inner .playing-details { padding: 0; }
+  .dock-inner .player-controls { gap: 6px; margin-right: 10px; }
+  .dock-inner .audio-controls-main, .dock-inner .control-group { min-width: 0; }
+  .dock-inner .control-row { gap: 10px; }
+  .bgm-dock { padding-left: 8px; }
+  .bgm-dock-row { gap: 4px; }
+  #bgm-dock-status { font-size: .67rem; gap: 3px; }
+  #bgm-dock-link { font-size: .78rem; }
+  .bgm-dock .control-btn { width: 28px; height: 28px; }
 }
 
 /* 1. Now Playing Section */

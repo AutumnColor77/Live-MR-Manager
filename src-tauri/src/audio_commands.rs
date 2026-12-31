@@ -140,6 +140,7 @@ pub async fn play_track_internal(window: WebviewWindow, path: String, duration_m
         Err(e) => return Err(e.clone()),
     };
     
+    let output = crate::audio_output::ticket()?;
     let target_version = PLAYBACK_VERSION.fetch_add(1, Ordering::SeqCst) + 1;
     sys_log(&format!("[DEBUG] play_track_internal Start: version={}, path={}, start_pos={:?}ms", target_version, path, start_pos_ms));
     
@@ -306,6 +307,7 @@ pub async fn play_track_internal(window: WebviewWindow, path: String, duration_m
         
         {
             let controller = handler.controller.lock();
+            crate::audio_output::check(output)?;
             controller.append(mixed);
             if play_now {
                 controller.play();
@@ -316,6 +318,7 @@ pub async fn play_track_internal(window: WebviewWindow, path: String, duration_m
 
         {
             let mut state = handler.state.lock();
+            crate::audio_output::check(output)?;
             state.current_track = Some(path.clone());
             state.is_playing = play_now;
         }
@@ -503,6 +506,7 @@ pub async fn play_track_internal(window: WebviewWindow, path: String, duration_m
     
     {
         let controller = handler.controller.lock();
+        crate::audio_output::check(output)?;
         controller.append(resampled);
         if play_now {
             controller.play();
@@ -513,6 +517,7 @@ pub async fn play_track_internal(window: WebviewWindow, path: String, duration_m
     
     {
         let mut state = handler.state.lock();
+        crate::audio_output::check(output)?;
         state.current_track = Some(path.clone());
         state.is_playing = play_now;
     }
@@ -540,8 +545,20 @@ pub fn set_master_volume(volume: f32) -> Result<(), String> {
 pub async fn toggle_playback() -> Result<bool, String> {
     let handler = AUDIO_HANDLER.as_ref().map_err(|e| e.clone())?.clone();
     
+    let output = crate::audio_output::ticket()?;
+    let version = PLAYBACK_VERSION.load(Ordering::SeqCst);
+    let _resume = if handler.controller.lock().is_paused() {
+        let guard = crate::bgm_commands::before_main_resume().await?;
+        if version != PLAYBACK_VERSION.load(Ordering::SeqCst) {
+            return Err("재생 대상이 변경되었습니다.".into());
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let new_is_playing = {
         let controller = handler.controller.lock();
+        crate::audio_output::check(output)?;
         if controller.is_paused() {
             controller.play();
             true
@@ -553,6 +570,7 @@ pub async fn toggle_playback() -> Result<bool, String> {
 
     {
         let mut state = handler.state.lock();
+        crate::audio_output::check(output)?;
         state.is_playing = new_is_playing;
     }
 
@@ -779,7 +797,7 @@ pub fn start_playback_progress_loop(handle: tauri::AppHandle) {
             let is_locked = crate::audio_player::IS_PREPARING_PLAYBACK.load(Ordering::SeqCst);
             let sink_empty = handler.controller.lock().empty();
             
-            if (sink_empty || (duration_ms > 0 && pos_ms >= duration_ms + 1000)) && duration_ms > 0 && !is_locked {
+            if crate::audio_output::ticket().is_ok() && (sink_empty || (duration_ms > 0 && pos_ms >= duration_ms + 1000)) && duration_ms > 0 && !is_locked {
                 let was_playing = {
                     let mut state = handler.state.lock();
                     if state.is_playing {

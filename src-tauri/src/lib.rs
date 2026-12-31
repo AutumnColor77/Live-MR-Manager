@@ -17,6 +17,7 @@ pub mod onnx_engine;
 mod library;
 mod key_bpm;
 mod audio_commands;
+mod audio_output;
 mod bgm_commands;
 mod mr_cache;
 mod mr_encode;
@@ -66,6 +67,7 @@ pub fn run() {
             let paths = crate::state::AppPaths::from_handle(app.handle());
             let overlay_allow_lan = crate::state::AppConfig::load(&paths.root).overlay_allow_lan;
             *crate::state::APP_PATHS.lock() = Some(paths.clone());
+            audio_output::start(app.handle().clone(), paths.root.clone());
             app.manage(paths);
             crate::audio_player::sys_log("[App] Startup complete");
             let _ = &*crate::state::DB;
@@ -135,6 +137,9 @@ pub fn run() {
             model_commands::get_mr_cache_format,
             model_commands::set_mr_cache_format,
             system::get_audio_devices,
+            audio_output::list_audio_output_devices,
+            audio_output::get_audio_output_state,
+            audio_output::set_audio_output_device,
             system::open_cache_folder,
             model_commands::delete_ai_model,
             model_commands::get_gpu_recommendation,

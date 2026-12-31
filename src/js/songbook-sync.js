@@ -733,7 +733,7 @@ function remoteFields(song) {
     : k === 'thumbnail' ? resolveRemoteThumbnail(song.thumbnail) : song[k] ?? null]));
 }
 
-function applyFields(song, changes) {
+function applyFields(song, changes, usedPaths) {
   const next = { ...song };
   for (const [k, value] of Object.entries(changes)) {
     if (k === 'category') {
@@ -743,7 +743,11 @@ function applyFields(song, changes) {
       next.originalUrl = value;
       if (value && song.path.startsWith('songbook:')) {
         const url = resolveRemoteMediaUrl({originalUrl:value});
-        if (url) { next.path = url; next.source = 'youtube'; }
+        if (url && !usedPaths.has(url)) {
+          usedPaths.add(url);
+          next.path = url;
+          next.source = 'youtube';
+        }
       }
     } else next[k] = value;
   }
@@ -918,7 +922,7 @@ async function syncChannel(only = null) {
         if (result.status === 200 && !equal(remoteFields(web), localFields(song))) throw new Error('CONFLICT');
       } else {
         const a = localFields(song), b = remoteFields(web);
-        const base = link?.baseSnapshot ? JSON.parse(link.baseSnapshot) : null;
+        const base = task.recoveryBase ?? (link?.baseSnapshot ? JSON.parse(link.baseSnapshot) : null);
         const { push, pull, conflicts: fields } = compareFields(a, b, base, choice);
         if (task.restored && !choice && !fields.length) return defer(['숨긴 곡과 연결할 수 있습니다. 웹 공개 상태를 선택하세요.'],
           [['publish','다시 공개'],['private','숨김 유지']]);
@@ -933,7 +937,7 @@ async function syncChannel(only = null) {
           if (!push.thumbnail) throw new Error('THUMBNAIL');
         }
         if (Object.keys(push).length) { await patch(push); changed = true; }
-        if (Object.keys(pull).length) { next = applyFields(song, pull); changed = true; }
+        if (Object.keys(pull).length) { next = applyFields(song, pull, usedPaths); changed = true; }
         if (!changed && link?.syncStatus === 'ok' && link.remoteRevision === web.revision) {
           counts.skipped++;
           return;
@@ -949,7 +953,7 @@ async function syncChannel(only = null) {
       const conflict = e?.message === 'CONFLICT' || e === 'LOCAL_CHANGED';
       if (conflict) conflicts.push(title + ' · 변경 감지, 다시 동기화해 주세요.');
       else { errors.push(title + ' · 저장 또는 통신 실패'); retry.add(taskId(task)); }
-      if (!task.restored && (song || link)) await commit(conflict ? 'conflict' : 'failed').catch(() => {});
+      if (!task.restored && !task.recoveryBase && (song || link)) await commit(conflict ? 'conflict' : 'failed').catch(() => {});
     }
   }
 

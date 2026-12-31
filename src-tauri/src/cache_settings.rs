@@ -126,8 +126,7 @@ pub async fn set_mr_cache_path(paths: State<'_, AppPaths>, path: Option<String>)
         probe_writable(&target)?;
     }
 
-    let cfg = AppConfig { mr_separated_path: normalized, ..AppConfig::load(&paths.root) };
-    AppConfig::save(&paths.root, &cfg).map_err(|e| e.to_string())
+    AppConfig::update(&paths.root, |cfg| cfg.mr_separated_path = normalized).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -146,6 +145,5 @@ pub fn get_overlay_lan_setting(paths: State<'_, AppPaths>) -> bool {
 
 #[tauri::command]
 pub fn set_overlay_lan_setting(paths: State<'_, AppPaths>, enabled: bool) -> Result<(), String> {
-    let cfg = AppConfig { overlay_allow_lan: enabled, ..AppConfig::load(&paths.root) };
-    AppConfig::save(&paths.root, &cfg).map_err(|e| e.to_string())
+    AppConfig::update(&paths.root, |cfg| cfg.overlay_allow_lan = enabled).map_err(|e| e.to_string())
 }

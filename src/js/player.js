@@ -32,12 +32,12 @@ function songNeedsMetadataEnrichment(song) {
 }
 
 /** CSV 등 최소 정보만 있는 곡 — 재생 시 유튜브 메타데이터를 보강 (제목·아티스트는 유지) */
-async function enrichSongMetadataIfNeeded(song) {
-  if (!isYoutubePath(song?.path) || !songNeedsMetadataEnrichment(song)) return;
+async function enrichSongMetadataIfNeeded(song, playablePath) {
+  if (!isYoutubePath(playablePath) || !songNeedsMetadataEnrichment(song)) return;
 
   try {
     const { getYoutubeMetadata, saveLibrary } = await import('./audio.js');
-    const meta = await getYoutubeMetadata(song.path);
+    const meta = await getYoutubeMetadata(playablePath);
     if (!meta) return;
 
     if (!song.thumbnail?.trim() && meta.thumbnail) song.thumbnail = meta.thumbnail;
@@ -45,8 +45,8 @@ async function enrichSongMetadataIfNeeded(song) {
     if ((!duration || duration === "0:00") && meta.duration) song.duration = meta.duration;
     if (!song.artist?.trim() && meta.artist) song.artist = meta.artist;
     if (!song.originalUrl?.trim() && !song.original_url?.trim()) {
-      song.originalUrl = song.path;
-      song.original_url = song.path;
+      song.originalUrl = playablePath;
+      song.original_url = playablePath;
     }
 
     await saveLibrary(state.songLibrary);
@@ -146,12 +146,16 @@ export async function stopPlayback() {
   }
 }
 
+let togglePending = false;
+
 export async function handlePlaybackToggle() {
+  if (togglePending) return;
   if (!state.currentTrack) {
     showNotification("재생할 곡이 선택되지 않았습니다.", "info");
     return;
   }
   try {
+    togglePending = true;
     const newIsPlaying = await apiTogglePlayback();
     state.isPlaying = newIsPlaying;
     state.isLoading = false;
@@ -189,6 +193,8 @@ export async function handlePlaybackToggle() {
     }
   } catch (error) {
     console.error("Playback toggle failed:", error);
+  } finally {
+    togglePending = false;
   }
 }
 
@@ -211,6 +217,16 @@ async function ensurePlayableSongPath(song) {
   const prev = String(song.path || "").trim();
   if (playable === prev) return playable;
   if (!/^https?:\/\//i.test(playable)) return playable;
+
+  // Tracks.path identifies the card. A second Songbook entry can share
+  // the media URL, but cannot take over the first card's unique path.
+  const owner = state.songLibrary.find(other => other !== song && other.path === playable);
+  if (owner) {
+    if ((!song.duration || song.duration === '0:00') && parseDurationToMs(owner.duration) > 0) {
+      song.duration = owner.duration;
+    }
+    return playable;
+  }
 
   const previous = { ...song };
   song.path = playable;
@@ -251,7 +267,18 @@ export async function selectTrack(index, options = {}) {
     if (m.syncLyricDrawerHeader) m.syncLyricDrawerHeader();
   }).catch(() => {});
 
-  const playablePath = await ensurePlayableSongPath(song);
+  let playablePath;
+  try {
+    playablePath = await ensurePlayableSongPath(song);
+  } catch (err) {
+    if (mySequence !== state.playbackSequence) return;
+    console.error('[Player] Failed to prepare track', err);
+    showNotification('곡의 재생 정보를 저장하지 못했습니다. 라이브러리를 다시 불러와 주세요.', 'error');
+    state.isLoading = false;
+    updateThumbnailOverlay();
+    return;
+  }
+  if (mySequence !== state.playbackSequence) return;
   if (!playablePath || isPlaceholderAudioPath(playablePath)) {
     showNotification("이 곡은 웹에서 가져온 정보만 있습니다. 유튜브 URL이 없어 재생할 수 없습니다.", "warning");
     state.isLoading = false;
@@ -271,7 +298,7 @@ export async function selectTrack(index, options = {}) {
   console.log(`[UI] Selecting track: ${song.title}${playNow ? '' : ' (paused)'}`);
 
   // CSV 등으로 최소 정보만 등록된 곡 — 재생과 병렬로 메타데이터 보강
-  enrichSongMetadataIfNeeded(song);
+  enrichSongMetadataIfNeeded(song, playablePath);
 
   // Sync Selection Highlight immediately (Remove 2-step barrier)
   state.selectedTrackIndex = index;
@@ -290,7 +317,7 @@ export async function selectTrack(index, options = {}) {
   state.currentProgressMs = 0;
 
   // Load Lyrics for the selected track
-  loadLyricsForTrack(song.path, parseDurationToMs(song.duration) / 1000).then(lyrics => {
+  loadLyricsForTrack(playablePath, parseDurationToMs(song.duration) / 1000).then(lyrics => {
     if (mySequence !== state.playbackSequence) return;
     state.currentLyrics = lyrics;
     state.currentLyricIndex = -1;
@@ -303,9 +330,7 @@ export async function selectTrack(index, options = {}) {
   });
 
   const durationHintMs = parseDurationToMs(song.duration);
-  if (durationHintMs > 0) {
-    state.trackDurationMs = durationHintMs;
-  }
+  state.trackDurationMs = durationHintMs;
 
   // Sync UI immediately - dock metadata
   if (elements.dockTitle) elements.dockTitle.textContent = song.title;
@@ -325,7 +350,7 @@ export async function selectTrack(index, options = {}) {
   updatePlayButton();
 
   // MR이 있는 경우 보컬 토글을 자동으로 꺼짐으로 설정 (요구사항)
-  const mrSeparated = await checkMrSeparated(song.path);
+  const mrSeparated = await checkMrSeparated(playablePath);
   if (mySequence !== state.playbackSequence) return;
   if (mrSeparated) {
     state.vocalEnabled = false;
@@ -366,7 +391,7 @@ export async function selectTrack(index, options = {}) {
   if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = null; }
 
   // Safety timeout: YouTube needs metadata + yt-dlp; local files stay at 30s.
-  const playTimeoutMs = isYoutubePath(song.path) ? 90000 : 30000;
+  const playTimeoutMs = isYoutubePath(playablePath) ? 90000 : 30000;
   let loadingTimeout;
   const timeoutPromise = new Promise((_, reject) => {
     loadingTimeout = setTimeout(
@@ -384,7 +409,7 @@ export async function selectTrack(index, options = {}) {
     await setVolume(v);
 
     await Promise.race([
-      apiPlayTrack(song.path, durationHintMs > 0 ? durationHintMs : state.trackDurationMs, playNow),
+      apiPlayTrack(playablePath, durationHintMs > 0 ? durationHintMs : state.trackDurationMs, playNow),
       timeoutPromise
     ]);
 
@@ -396,7 +421,7 @@ export async function selectTrack(index, options = {}) {
     // 막지 않도록 완전히 비동기로 처리하고, 그 사이 다른 곡으로 넘어갔으면
     // (playbackSequence 변경) 조용히 무시.
     if (playNow && state.autoSkipIntro) {
-      getIntroSkipTarget(song.path).then((target) => {
+      getIntroSkipTarget(playablePath).then((target) => {
         if (mySequence !== state.playbackSequence) return;
         if (typeof target === 'number' && target > 1.5) {
           seekTo(target * 1000);
@@ -422,7 +447,7 @@ export async function selectTrack(index, options = {}) {
       if (!state.rafId) {
         state.rafId = requestAnimationFrame(updateProgressBar);
       }
-      saveLibrary(state.songLibrary);
+      saveLibrary(state.songLibrary).catch(err => console.warn('[Player] Play count save failed', err));
     }
   } catch (err) {
     console.error("Playback failed:", err);
@@ -439,7 +464,7 @@ export async function selectTrack(index, options = {}) {
     state.suppressPlaybackErrorToast = true;
     state.playbackInvokePending = false;
     const detail = timedOut
-      ? (isYoutubePath(song.path)
+      ? (isYoutubePath(playablePath)
         ? "유튜브 오디오를 준비하는 데 시간이 초과되었습니다. 네트워크를 확인하고 다시 시도해 주세요."
         : "재생 준비 시간이 초과되었습니다.")
       : raw;

@@ -274,7 +274,7 @@ export function initAlignmentModelListeners() {
             } finally {
               deleteBtn.disabled = false;
             }
-          }
+          }, { danger: true, confirmLabel: "삭제" }
         );
         return;
       }
@@ -295,7 +295,7 @@ export function initAlignmentModelListeners() {
           } finally {
             deleteBtn.disabled = false;
           }
-        }
+        }, { danger: true, confirmLabel: "삭제" }
       );
     };
   }

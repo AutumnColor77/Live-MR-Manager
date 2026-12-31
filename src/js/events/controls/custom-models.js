@@ -120,7 +120,7 @@ async function renderCustomList() {
             <div class="cm-list-name">${escapeHtml(m.name)}</div>
             <div class="cm-list-meta">${escapeHtml(presetLabel)} · ${sourceLabel}</div>
           </div>
-          <button class="btn-ai-action danger cm-remove-btn" data-id="${escapeHtml(m.id)}">삭제</button>
+          <button class="secondary-btn danger-btn action-btn cm-remove-btn" data-id="${escapeHtml(m.id)}">삭제</button>
         </div>`;
     })
     .join('');
